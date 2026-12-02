@@ -5,6 +5,10 @@
    ===================================================================== */
 USE master;
 GO
+-- Bắt buộc cho chỉ mục có lọc, cột tính toán PERSISTED, bảng temporal (sqlcmd mặc định QUOTED_IDENTIFIER OFF)
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
 IF DB_ID(N'QLHoSoCongViec') IS NOT NULL
 BEGIN
     ALTER DATABASE QLHoSoCongViec SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
@@ -18,15 +22,16 @@ GO
 USE QLHoSoCongViec;
 GO
 
-/* ===================== 32 BẢNG =====================
-   A. Tổ chức, người dùng, phân quyền: DonVi, CanBo, VaiTro, ChucNang, VaiTro_ChucNang, CanBo_VaiTro, PhuTrachKhoi
-   B. Danh mục                       : CapDonVi, NhomChucNang, KhoiCongTac, MucDoXuLy, TrangThai, LoaiNhiemVu, DinhDangTep, LoaiHanhDong, LoaiThongBao
+/* ===================== 36 BẢNG (và 6 bảng lịch sử temporal <tên>_LichSu) =====================
+   A. Tổ chức, người dùng, phân quyền: DonVi, CanBo, VaiTro, ChucNang, VaiTro_ChucNang, CanBo_VaiTro, PhuTrachKhoi, PhienDangNhap
+   B. Danh mục                       : CapDonVi, NhomChucNang, KhoiCongTac, MucDoXuLy, TrangThai, LoaiNhiemVu, DinhDangTep, LoaiHanhDong, LoaiThongBao, NgayNghi
    C. Hồ sơ công việc                : HoSoCongViec, NguoiNhanHoSo, PhanHoi, TepDinhKem, LichSuHoSo, CapSoHoSo
    D. Tiện ích                       : NhomNhan, NhomNhan_DonVi, MauHoSo, MauHoSo_NguoiNhan, HoSoTheoDoi, BoLocLuu, ThongBao
-   E. Gợi ý, nhật ký, cấu hình       : GoiYNguoiXuLy, NhatKyHoatDong, CauHinh
+   E. Gợi ý, nhật ký, cấu hình       : GoiYLan, GoiYNguoiXuLy, NhatKyHoatDong, CauHinh, TinhTrangSaoLuu
    Nguyên tắc: các danh sách giá trị (cấp đơn vị, khối, mức độ, loại nhiệm vụ, định dạng tệp, hành động,
    loại thông báo, nhóm chức năng) là bảng danh mục, quản trị thêm, sửa, xóa trên giao diện; CSDL giữ khóa,
-   khóa ngoại và các quy tắc nghiệp vụ liên quan nhiều cột. Nhật ký thao tác do ứng dụng (client) ghi qua sp_GhiNhatKyLo.
+   khóa ngoại và các quy tắc nghiệp vụ liên quan nhiều cột. Ứng dụng chỉ ghi dữ liệu qua thủ tục (phần 2, mục 10);
+   thao tác cần tin cậy do máy chủ ghi nhật ký, ứng dụng chỉ gửi sự kiện giao diện qua sp_GhiNhatKyLo.
    ==================================================== */
 
 -- Danh mục cấp đơn vị (Học viện, Phòng, Ban, Tiểu đoàn, ...); quản trị tự thêm, sửa
@@ -45,11 +50,14 @@ CREATE TABLE DonVi (
     MaCap            TINYINT NOT NULL,
     ThuTu            TINYINT NOT NULL CONSTRAINT DF_DonVi_ThuTu DEFAULT 0,
     ConHoatDong      BIT NOT NULL CONSTRAINT DF_DonVi_ConHoatDong DEFAULT 1,
+    HieuLucTu        DATETIME2 GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
+    HieuLucDen       DATETIME2 GENERATED ALWAYS AS ROW END HIDDEN NOT NULL,
+    PERIOD FOR SYSTEM_TIME (HieuLucTu, HieuLucDen),
     CONSTRAINT PK_DonVi PRIMARY KEY (MaDV),
     CONSTRAINT FK_DonVi_MaDVCha FOREIGN KEY (MaDVCha) REFERENCES DonVi (MaDV),
     CONSTRAINT FK_DonVi_MaCap FOREIGN KEY (MaCap) REFERENCES CapDonVi (MaCap),
     CONSTRAINT CK_DonVi_Cha CHECK (MaDVCha IS NULL OR MaDVCha <> MaDV)
-);
+) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.DonVi_LichSu));   -- lưu mọi phiên bản cũ
 
 -- Cán bộ, đồng thời là tài khoản người dùng
 CREATE TABLE CanBo (
@@ -68,10 +76,13 @@ CREATE TABLE CanBo (
     CoMat            BIT NOT NULL CONSTRAINT DF_CanBo_CoMat DEFAULT 1,
     ConHoatDong      BIT NOT NULL CONSTRAINT DF_CanBo_ConHoatDong DEFAULT 1,
     NgayTao          DATETIME2(0) NOT NULL CONSTRAINT DF_CanBo_NgayTao DEFAULT SYSDATETIME(),
+    HieuLucTu        DATETIME2 GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
+    HieuLucDen       DATETIME2 GENERATED ALWAYS AS ROW END HIDDEN NOT NULL,
+    PERIOD FOR SYSTEM_TIME (HieuLucTu, HieuLucDen),
     CONSTRAINT PK_CanBo PRIMARY KEY (MaCB),
     CONSTRAINT FK_CanBo_MaDV FOREIGN KEY (MaDV) REFERENCES DonVi (MaDV),
     CONSTRAINT CK_CanBo_MatKhau CHECK (PhaiDoiMatKhau = 1 OR HanMatKhauBanDau IS NULL)
-);
+) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.CanBo_LichSu));   -- lưu mọi phiên bản cũ
 
 -- Vai trò người dùng
 CREATE TABLE VaiTro (
@@ -101,19 +112,25 @@ CREATE TABLE ChucNang (
 CREATE TABLE VaiTro_ChucNang (
     MaVT             VARCHAR(10) NOT NULL,
     MaCN             VARCHAR(5) NOT NULL,
+    HieuLucTu        DATETIME2 GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
+    HieuLucDen       DATETIME2 GENERATED ALWAYS AS ROW END HIDDEN NOT NULL,
+    PERIOD FOR SYSTEM_TIME (HieuLucTu, HieuLucDen),
     CONSTRAINT PK_VaiTro_ChucNang PRIMARY KEY (MaVT, MaCN),
     CONSTRAINT FK_VTCN_MaVT FOREIGN KEY (MaVT) REFERENCES VaiTro (MaVT) ON DELETE CASCADE,
     CONSTRAINT FK_VTCN_MaCN FOREIGN KEY (MaCN) REFERENCES ChucNang (MaCN)
-);
+) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.VaiTro_ChucNang_LichSu));   -- lưu mọi phiên bản cũ
 
 -- Vai trò của từng cán bộ (một người có thể nhiều vai trò)
 CREATE TABLE CanBo_VaiTro (
     MaCB             VARCHAR(10) NOT NULL,
     MaVT             VARCHAR(10) NOT NULL,
+    HieuLucTu        DATETIME2 GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
+    HieuLucDen       DATETIME2 GENERATED ALWAYS AS ROW END HIDDEN NOT NULL,
+    PERIOD FOR SYSTEM_TIME (HieuLucTu, HieuLucDen),
     CONSTRAINT PK_CanBo_VaiTro PRIMARY KEY (MaCB, MaVT),
     CONSTRAINT FK_CBVT_MaCB FOREIGN KEY (MaCB) REFERENCES CanBo (MaCB) ON DELETE CASCADE,
     CONSTRAINT FK_CBVT_MaVT FOREIGN KEY (MaVT) REFERENCES VaiTro (MaVT)
-);
+) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.CanBo_VaiTro_LichSu));   -- lưu mọi phiên bản cũ
 
 -- Khối công tác (Đảng, Đoàn, Chính trị, ...)
 CREATE TABLE KhoiCongTac (
@@ -131,11 +148,14 @@ CREATE TABLE PhuTrachKhoi (
     TuNgay           DATE NOT NULL,
     DenNgay          DATE NULL,
     LaChinh          BIT NOT NULL CONSTRAINT DF_PTK_LaChinh DEFAULT 1,
+    HieuLucTu        DATETIME2 GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
+    HieuLucDen       DATETIME2 GENERATED ALWAYS AS ROW END HIDDEN NOT NULL,
+    PERIOD FOR SYSTEM_TIME (HieuLucTu, HieuLucDen),
     CONSTRAINT PK_PhuTrachKhoi PRIMARY KEY (MaCB, MaKhoi, TuNgay),
     CONSTRAINT FK_PTK_MaCB FOREIGN KEY (MaCB) REFERENCES CanBo (MaCB),
     CONSTRAINT FK_PTK_MaKhoi FOREIGN KEY (MaKhoi) REFERENCES KhoiCongTac (MaKhoi),
     CONSTRAINT CK_PTK_Ngay CHECK (DenNgay IS NULL OR DenNgay >= TuNgay)
-);
+) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.PhuTrachKhoi_LichSu));   -- lưu mọi phiên bản cũ
 
 -- Mức độ xử lý do người gửi đánh dấu
 CREATE TABLE MucDoXuLy (
@@ -181,7 +201,8 @@ CREATE TABLE LoaiHanhDong (
     MaHD             VARCHAR(20) NOT NULL,
     TenHD            NVARCHAR(100) NOT NULL,
     PhanHe           NVARCHAR(30) NOT NULL,
-    CoGhi            BIT NOT NULL CONSTRAINT DF_LHD_CoGhi DEFAULT 1,   -- 0: không ghi nhật ký hành động này
+    CoGhi            BIT NOT NULL CONSTRAINT DF_LHD_CoGhi DEFAULT 1,      -- 0: không ghi nhật ký hành động này
+    ClientGhi        BIT NOT NULL CONSTRAINT DF_LHD_ClientGhi DEFAULT 0,  -- 1: ứng dụng được tự gửi qua sp_GhiNhatKyLo
     CONSTRAINT PK_LoaiHanhDong PRIMARY KEY (MaHD)
 );
 
@@ -233,6 +254,7 @@ CREATE TABLE HoSoCongViec (
     LoaiTT           AS (CAST('HS' AS CHAR(2))) PERSISTED NOT NULL,
     NgayKetThuc      DATETIME2(0) NULL,
     LyDo             NVARCHAR(300) NULL,
+    TimKiem          NVARCHAR(2400) NULL,       -- tên + nội dung đã bỏ dấu, do thủ tục cập nhật; dùng cho tìm kiếm
     CONSTRAINT PK_HoSoCongViec PRIMARY KEY (MaHS),
     CONSTRAINT FK_HS_MaDVTao FOREIGN KEY (MaDVTao) REFERENCES DonVi (MaDV),
     CONSTRAINT FK_HS_NguoiTao FOREIGN KEY (NguoiTao) REFERENCES CanBo (MaCB),
@@ -305,7 +327,7 @@ CREATE TABLE TepDinhKem (
     MaHS             INT NOT NULL,
     MaPH             INT NULL,
     TenTep           NVARCHAR(255) NOT NULL,
-    LoaiTep          VARCHAR(5) NOT NULL,
+    LoaiTep          AS (CAST(LOWER(CASE WHEN CHARINDEX('.', TenTep) > 0 THEN RIGHT(TenTep, CHARINDEX('.', REVERSE(TenTep)) - 1) ELSE '' END) AS VARCHAR(5))) PERSISTED,  -- đuôi tệp, phải có trong DinhDangTep
     DuongDan         NVARCHAR(260) NOT NULL,
     KichThuocKB      INT NOT NULL,
     MaBam            BINARY(32) NOT NULL,
@@ -403,19 +425,33 @@ CREATE TABLE ThongBao (
     MaTB             INT IDENTITY(1,1) NOT NULL,
     MaCBNhan         VARCHAR(10) NOT NULL,
     Loai             VARCHAR(12) NOT NULL,
-    MaHS             INT NOT NULL,
+    MaHS             INT NULL,                  -- rỗng: thông báo hệ thống (ví dụ cảnh báo sao lưu)
     NoiDung          NVARCHAR(300) NOT NULL,
     NgayNhac         DATE NOT NULL CONSTRAINT DF_TB_NgayNhac DEFAULT CAST(SYSDATETIME() AS DATE),
     ThoiGian         DATETIME2(0) NOT NULL CONSTRAINT DF_TB_ThoiGian DEFAULT SYSDATETIME(),
     NgayDoc          DATETIME2(0) NULL,
+    ChongTrung       BIT NOT NULL CONSTRAINT DF_TB_ChongTrung DEFAULT 1,  -- 1: nhắc việc, mỗi ngày một lần; 0: sự kiện, báo mọi lần
     CONSTRAINT PK_ThongBao PRIMARY KEY (MaTB),
     CONSTRAINT FK_TB_MaCBNhan FOREIGN KEY (MaCBNhan) REFERENCES CanBo (MaCB),
     CONSTRAINT FK_TB_Loai FOREIGN KEY (Loai) REFERENCES LoaiThongBao (MaLoai),
-    CONSTRAINT FK_TB_MaHS FOREIGN KEY (MaHS) REFERENCES HoSoCongViec (MaHS),
-    CONSTRAINT UQ_TB_ChongTrung UNIQUE (MaCBNhan, Loai, MaHS, NgayNhac)
+    CONSTRAINT FK_TB_MaHS FOREIGN KEY (MaHS) REFERENCES HoSoCongViec (MaHS)
 );
 
--- Kết quả gợi ý người xử lý: 3 cán bộ điểm cao nhất của mỗi lần gợi ý (chấm điểm theo quy tắc)
+-- Mỗi lần gợi ý người xử lý: ai yêu cầu, trọng số dùng, độ tin cậy, cảnh báo (lưu thành cột để thống kê được)
+CREATE TABLE GoiYLan (
+    MaNN             INT NOT NULL,
+    LanGoiY          TINYINT NOT NULL,
+    NguoiYeuCau      VARCHAR(10) NOT NULL,
+    ThoiGian         DATETIME2(0) NOT NULL CONSTRAINT DF_GYL_ThoiGian DEFAULT SYSDATETIME(),
+    TrongSo          NVARCHAR(100) NOT NULL,
+    DoTinCay         DECIMAL(5,4) NULL,
+    CanhBao          NVARCHAR(300) NULL,
+    CONSTRAINT PK_GoiYLan PRIMARY KEY (MaNN, LanGoiY),
+    CONSTRAINT FK_GYL_MaNN FOREIGN KEY (MaNN) REFERENCES NguoiNhanHoSo (MaNN) ON DELETE CASCADE,
+    CONSTRAINT FK_GYL_NguoiYeuCau FOREIGN KEY (NguoiYeuCau) REFERENCES CanBo (MaCB)
+);
+
+-- 3 cán bộ điểm cao nhất của mỗi lần gợi ý (chấm điểm theo quy tắc)
 CREATE TABLE GoiYNguoiXuLy (
     MaNN             INT NOT NULL,
     LanGoiY          TINYINT NOT NULL,
@@ -426,17 +462,15 @@ CREATE TABLE GoiYNguoiXuLy (
     DiemItViec       DECIMAL(5,4) NOT NULL,
     DiemTongHop      DECIMAL(5,4) NOT NULL,
     LyDo             NVARCHAR(200) NOT NULL,
-    NguoiYeuCau      VARCHAR(10) NOT NULL,
-    ThoiGian         DATETIME2(0) NOT NULL CONSTRAINT DF_GY_ThoiGian DEFAULT SYSDATETIME(),
     DuocChon         BIT NULL,
     CONSTRAINT PK_GoiYNguoiXuLy PRIMARY KEY (MaNN, LanGoiY, XepHang),
-    CONSTRAINT FK_GY_MaNN FOREIGN KEY (MaNN) REFERENCES NguoiNhanHoSo (MaNN) ON DELETE CASCADE,
-    CONSTRAINT FK_GY_MaCBGoiY FOREIGN KEY (MaCBGoiY) REFERENCES CanBo (MaCB),
-    CONSTRAINT FK_GY_NguoiYeuCau FOREIGN KEY (NguoiYeuCau) REFERENCES CanBo (MaCB)
+    CONSTRAINT FK_GY_Lan FOREIGN KEY (MaNN, LanGoiY) REFERENCES GoiYLan (MaNN, LanGoiY) ON DELETE CASCADE,
+    CONSTRAINT FK_GY_MaCBGoiY FOREIGN KEY (MaCBGoiY) REFERENCES CanBo (MaCB)
 );
 
--- Nhật ký thao tác người dùng trên phần mềm, do client ghi (chỉ ghi thêm, không sửa xóa)
--- Không khóa ngoại: ghi nhanh, nhật ký vẫn còn khi cán bộ hoặc danh mục bị xóa; MaHD được kiểm tra trong sp_GhiNhatKyLo.
+-- Nhật ký thao tác người dùng trên phần mềm (chỉ ghi thêm; ứng dụng không có quyền sửa xóa). Máy chủ ghi qua sp_NK_Ghi,
+-- ứng dụng chỉ gửi sự kiện giao diện qua sp_GhiNhatKyLo (xem phần 2, mục 7).
+-- Không khóa ngoại: ghi nhanh, nhật ký vẫn còn khi cán bộ hoặc danh mục bị xóa; MaHD được kiểm tra khi ghi.
 -- Khóa cụm theo thời gian: dòng mới luôn nối vào cuối bảng, lọc theo khoảng ngày đọc liền một dải.
 CREATE TABLE NhatKyHoatDong (
     MaNK             BIGINT IDENTITY(1,1) NOT NULL,
@@ -457,7 +491,42 @@ CREATE TABLE CauHinh (
     Khoa             VARCHAR(30) NOT NULL,
     GiaTri           NVARCHAR(100) NOT NULL,
     MoTa             NVARCHAR(200) NULL,
+    HieuLucTu        DATETIME2 GENERATED ALWAYS AS ROW START HIDDEN NOT NULL,
+    HieuLucDen       DATETIME2 GENERATED ALWAYS AS ROW END HIDDEN NOT NULL,
+    PERIOD FOR SYSTEM_TIME (HieuLucTu, HieuLucDen),
     CONSTRAINT PK_CauHinh PRIMARY KEY (Khoa)
+) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.CauHinh_LichSu));   -- lưu mọi phiên bản cũ
+
+-- Ngày nghỉ lễ và ngày làm bù (để tính hạn theo ngày làm việc). Ngày nghỉ hằng tuần cấu hình ở CauHinh.NGAY_NGHI_TRONG_TUAN
+CREATE TABLE NgayNghi (
+    Ngay             DATE NOT NULL,
+    TenNgay          NVARCHAR(100) NOT NULL,
+    LaNgayLamBu      BIT NOT NULL CONSTRAINT DF_NgayNghi_LaNgayLamBu DEFAULT 0,   -- 1: ngày cuối tuần nhưng phải đi làm (làm bù)
+    CONSTRAINT PK_NgayNghi PRIMARY KEY (Ngay)
+);
+
+-- Phiên đăng nhập: có hạn, hết hạn khi không hoạt động hoặc quá thời gian tối đa
+CREATE TABLE PhienDangNhap (
+    MaPhien          UNIQUEIDENTIFIER NOT NULL,
+    MaCB             VARCHAR(10) NOT NULL,
+    BatDau           DATETIME2(0) NOT NULL CONSTRAINT DF_Phien_BatDau DEFAULT SYSDATETIME(),
+    HoatDongCuoi     DATETIME2(0) NOT NULL CONSTRAINT DF_Phien_HoatDongCuoi DEFAULT SYSDATETIME(),
+    KetThuc          DATETIME2(0) NULL,
+    LyDoKetThuc      VARCHAR(10) NULL,      -- DANG_XUAT, HET_HAN, DAT_LAI, KHOA_TK
+    DiaChiIP         VARCHAR(45) NULL,
+    CONSTRAINT PK_PhienDangNhap PRIMARY KEY NONCLUSTERED (MaPhien),
+    CONSTRAINT FK_Phien_MaCB FOREIGN KEY (MaCB) REFERENCES CanBo (MaCB),
+    CONSTRAINT CK_Phien_KetThuc CHECK ((KetThuc IS NULL AND LyDoKetThuc IS NULL) OR (KetThuc IS NOT NULL AND LyDoKetThuc IS NOT NULL))
+);
+
+-- Kết quả lần kiểm tra sao lưu gần nhất (SQL Agent Job ghi, màn hình 9.3 đọc)
+CREATE TABLE TinhTrangSaoLuu (
+    Muc              VARCHAR(10) NOT NULL,  -- FULL, DIFF, LOG, KHOI_PHUC, LOG_FILE
+    LanCuoi          DATETIME2(0) NULL,
+    GiaTri           NVARCHAR(50) NULL,
+    CanhBao          NVARCHAR(200) NULL,
+    ThoiGianKiemTra  DATETIME2(0) NOT NULL,
+    CONSTRAINT PK_TinhTrangSaoLuu PRIMARY KEY (Muc)
 );
 
 -- Khóa ngoại tạo sau: HoSoCongViec và NguoiNhanHoSo tham chiếu vòng nhau; PhanHoi tự tham chiếu theo khóa kép
@@ -483,26 +552,60 @@ CREATE INDEX IX_NK_CB         ON NhatKyHoatDong (MaCB, ThoiGian) INCLUDE (MaHD, 
        WITH (DATA_COMPRESSION = PAGE);                                                         -- nhật ký của một người
 CREATE INDEX IX_NK_DoiTuong   ON NhatKyHoatDong (DoiTuong, MaDoiTuong, ThoiGian) WHERE DoiTuong IS NOT NULL
        WITH (DATA_COMPRESSION = PAGE);                                                         -- ai đã thao tác trên đối tượng X
+CREATE INDEX IX_LS_ThoiGian   ON LichSuHoSo (ThoiGian) INCLUDE (MaHS, MaNN, MaCB, HanhDong);              -- xem nhật ký 7.2
+CREATE UNIQUE INDEX UX_TB_ChongTrung ON ThongBao (MaCBNhan, Loai, MaHS, NgayNhac) WHERE ChongTrung = 1;  -- nhắc việc: mỗi ngày một lần
+CREATE UNIQUE INDEX UX_HS_MaNNGoc    ON HoSoCongViec (MaNNGoc) WHERE MaNNGoc IS NOT NULL AND MaTT <> 'HUY'; -- một lượt nhận chỉ một hồ sơ chuyển
+CREATE CLUSTERED INDEX CX_Phien_BatDau ON PhienDangNhap (BatDau);
+CREATE INDEX IX_Phien_CB      ON PhienDangNhap (MaCB) WHERE KetThuc IS NULL;
 GO
 
--- Kiểu bảng để client gửi nhiều dòng nhật ký trong một lần gọi (table-valued parameter)
+-- Kiểu bảng để client gửi nhiều sự kiện giao diện trong một lần gọi. Người thực hiện, phiên, IP lấy từ phiên ở máy chủ.
 CREATE TYPE dbo.KieuNhatKy AS TABLE (
     ThoiGian         DATETIME2(3) NULL,
-    MaCB             VARCHAR(10) NULL,
     MaHD             VARCHAR(20) NOT NULL,
     KetQua           BIT NULL,
     DoiTuong         VARCHAR(30) NULL,
     MaDoiTuong       VARCHAR(50) NULL,
-    NoiDung          NVARCHAR(1000) NULL,
-    MaPhien          UNIQUEIDENTIFIER NULL,
-    DiaChiIP         VARCHAR(45) NULL
+    NoiDung          NVARCHAR(1000) NULL
+);
+-- Danh sách đơn vị nhận gửi kèm khi lưu dự thảo, lưu mẫu hồ sơ
+CREATE TYPE dbo.KieuNguoiNhan AS TABLE (
+    MaDVNhan         VARCHAR(10) NOT NULL PRIMARY KEY,
+    NhiemVu          NVARCHAR(10) NOT NULL,
+    HanXuLy          DATE NULL,               -- để trống: tính theo mức độ xử lý (ngày làm việc)
+    MaNhomChon       INT NULL
+);
+-- Danh sách mã (đơn vị của nhóm người nhận, ...)
+CREATE TYPE dbo.KieuDanhSachMa AS TABLE (
+    Ma               VARCHAR(10) NOT NULL PRIMARY KEY
 );
 GO
 
+-- Tìm kiếm toàn văn trên cột TimKiem (tên + nội dung, đã bỏ dấu). Chỉ tạo khi máy chủ có cài Full-Text Search;
+-- nếu không có, hàm fn_KhopTuKhoa dùng LIKE nên thủ tục tìm kiếm vẫn chạy.
+IF FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') = 1
+BEGIN
+    EXEC (N'CREATE FULLTEXT CATALOG ftc_HoSo WITH ACCENT_SENSITIVITY = OFF;');
+    EXEC (N'CREATE FULLTEXT INDEX ON dbo.HoSoCongViec (TimKiem LANGUAGE 0) KEY INDEX PK_HoSoCongViec ON ftc_HoSo WITH CHANGE_TRACKING AUTO;');
+END;
+GO
+IF EXISTS (SELECT 1 FROM sys.fulltext_indexes WHERE object_id = OBJECT_ID(N'dbo.HoSoCongViec'))
+    EXEC (N'CREATE OR ALTER FUNCTION dbo.fn_KhopTuKhoa (@TuKhoa NVARCHAR(200), @TruyVanFTS NVARCHAR(600))
+RETURNS TABLE
+AS
+RETURN SELECT MaHS FROM dbo.HoSoCongViec WHERE CONTAINS(TimKiem, @TruyVanFTS);');
+ELSE
+    EXEC (N'CREATE OR ALTER FUNCTION dbo.fn_KhopTuKhoa (@TuKhoa NVARCHAR(200), @TruyVanFTS NVARCHAR(600))
+RETURNS TABLE
+AS
+RETURN SELECT MaHS FROM dbo.HoSoCongViec WHERE TimKiem LIKE N''%'' + @TuKhoa + N''%'';');
+GO
+
 /* =====================================================================
-   PHẦN 2: HÀM, KHUNG NHÌN, TRIGGER, THỦ TỤC NGHIỆP VỤ
-   Các quy tắc nghiệp vụ QT01-QT14 (chương 1) được bảo vệ tại đây,
-   ngoài các ràng buộc khai báo ở phần 1.
+   PHẦN 2: HÀM, KHUNG NHÌN, TRIGGER, THỦ TỤC NGHIỆP VỤ, PHÂN QUYỀN
+   Các quy tắc nghiệp vụ QT01-QT14 (chương 1) được bảo vệ tại đây, ngoài các ràng buộc khai báo ở phần 1.
+   Còn 4 trigger, đều là quy tắc nghiệp vụ (không ghi nhật ký): không sửa hồ sơ sau gửi, không sửa phản hồi,
+   không sửa lịch sử, người xử lý cùng đơn vị nhận.
    ===================================================================== */
 USE QLHoSoCongViec;
 GO
@@ -534,24 +637,75 @@ BEGIN
 END;
 GO
 
--- 1.3 Tình trạng hạn của một dòng nhận (dùng chung cho khung nhìn và thống kê)
-CREATE OR ALTER FUNCTION dbo.fn_TinhTrangHan (@MaTT VARCHAR(10), @Han DATE, @SoNgayNhac INT)
+-- 1.3 Tình trạng hạn của một dòng nhận (dùng chung cho khung nhìn, tìm kiếm và thống kê)
+--     Xét cả trạng thái hồ sơ: hồ sơ đã hủy hoặc đã kết thúc thì không còn tính "Quá hạn".
+--     @MocNhac: ngày cuối của khoảng "sắp đến hạn", tính theo ngày làm việc (fn_CongNgayLamViec).
+CREATE OR ALTER FUNCTION dbo.fn_TinhTrangHan (@MaTTHS VARCHAR(8), @MaTT VARCHAR(8), @Han DATE, @MocNhac DATE)
 RETURNS NVARCHAR(20)
 AS
 BEGIN
     RETURN CASE
-        WHEN @MaTT IN ('DAXL', 'DACHUYEN', 'DAQT') THEN N'Đã xong'
-        WHEN @Han IS NULL                           THEN N'Không có hạn'
+        WHEN @MaTTHS = 'HUY'                         THEN N'Đã hủy'
+        WHEN @MaTT IN ('DAXL', 'DACHUYEN', 'DAQT')   THEN N'Đã xong'
+        WHEN @MaTTHS = 'KETTHUC'                     THEN N'Đã đóng'
+        WHEN @Han IS NULL                            THEN N'Không có hạn'
         WHEN @Han <  CAST(SYSDATETIME() AS DATE)     THEN N'Quá hạn'
         WHEN @Han =  CAST(SYSDATETIME() AS DATE)     THEN N'Hạn hôm nay'
-        WHEN @Han <= DATEADD(DAY, @SoNgayNhac, CAST(SYSDATETIME() AS DATE)) THEN N'Sắp đến hạn'
+        WHEN @Han <= @MocNhac                        THEN N'Sắp đến hạn'
         ELSE N'Trong hạn' END;
+END;
+GO
+
+-- 1.4 Ngày làm việc: không phải ngày nghỉ hằng tuần (CauHinh.NGAY_NGHI_TRONG_TUAN, mặc định T7,CN)
+--     và không phải ngày lễ trong NgayNghi; ngày làm bù (LaNgayLamBu = 1) luôn là ngày làm việc.
+CREATE OR ALTER FUNCTION dbo.fn_LaNgayLamViec (@Ngay DATE)
+RETURNS BIT
+AS
+BEGIN
+    DECLARE @LamBu BIT,
+            @Thu NVARCHAR(2) = CASE DATEDIFF(DAY, '19000101', @Ngay) % 7      -- 01/01/1900 là thứ Hai
+                                    WHEN 0 THEN N'T2' WHEN 1 THEN N'T3' WHEN 2 THEN N'T4' WHEN 3 THEN N'T5'
+                                    WHEN 4 THEN N'T6' WHEN 5 THEN N'T7' ELSE N'CN' END,
+            @NghiTuan NVARCHAR(100) = ISNULL((SELECT GiaTri FROM dbo.CauHinh WHERE Khoa = 'NGAY_NGHI_TRONG_TUAN'), N'T7,CN');
+    SELECT @LamBu = LaNgayLamBu FROM dbo.NgayNghi WHERE Ngay = @Ngay;
+    IF @LamBu = 1 RETURN 1;
+    IF @LamBu = 0 RETURN 0;
+    RETURN CASE WHEN CHARINDEX(@Thu, @NghiTuan) > 0 THEN 0 ELSE 1 END;
+END;
+GO
+
+-- 1.5 Cộng @SoNgay ngày làm việc vào @Tu (0 ngày = chính ngày @Tu). Dùng cho hạn mặc định và mốc "sắp đến hạn".
+CREATE OR ALTER FUNCTION dbo.fn_CongNgayLamViec (@Tu DATE, @SoNgay INT)
+RETURNS DATE
+AS
+BEGIN
+    IF @Tu IS NULL OR @SoNgay IS NULL RETURN NULL;
+    DECLARE @d DATE = @Tu, @Dem INT = 0, @Vong INT = 0;
+    WHILE @Dem < @SoNgay AND @Vong < 400
+    BEGIN
+        SET @d = DATEADD(DAY, 1, @d);
+        SET @Vong += 1;
+        IF dbo.fn_LaNgayLamViec(@d) = 1 SET @Dem += 1;
+    END;
+    RETURN @d;
+END;
+GO
+
+-- 1.6 Bỏ dấu tiếng Việt, chữ thường (để tìm kiếm không dấu: "ke hoach" tìm thấy "Kế hoạch")
+CREATE OR ALTER FUNCTION dbo.fn_BoDau (@s NVARCHAR(4000))
+RETURNS NVARCHAR(4000)
+AS
+BEGIN
+    RETURN TRANSLATE(LOWER(@s) COLLATE Latin1_General_100_BIN2,
+        N'àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ',
+        N'aaaaaaaaaaaaaaaaaeeeeeeeeeeeiiiiiooooooooooooooooouuuuuuuuuuuyyyyyd');
 END;
 GO
 
 /* ============================ 2. KHUNG NHÌN ============================ */
 
--- 2.1 Hồ sơ đến theo từng đơn vị nhận (hộp hồ sơ đến, thống kê, nhắc việc)
+-- 2.1 Hồ sơ đến theo từng đơn vị nhận (dùng nội bộ trong thủ tục; ứng dụng đọc qua sp_TimKiemHoSo, sp_XemHoSo)
+--     Gồm cả hồ sơ đã hủy để đơn vị nhận biết hồ sơ không còn hiệu lực.
 CREATE OR ALTER VIEW dbo.v_HoSoDen
 AS
 SELECT nn.MaNN, nn.MaDVNhan, dvn.TenDV AS DonViNhan,
@@ -560,10 +714,9 @@ SELECT nn.MaNN, nn.MaDVNhan, dvn.TenDV AS DonViNhan,
        k.MaKhoi, k.TenKhoi, md.MaMucDo, md.TenMucDo, md.ThuTu AS ThuTuMucDo, md.MauHienThi,
        nn.NhiemVu, nn.HanXuLy, nn.MaTT, tt.TenTT AS TrangThai,
        nn.MaCBXuLy, cb.HoTen AS NguoiXuLy, nn.NgayGiao, nn.NgayXem, nn.NgayQuanTriet, nn.NgayHoanThanh,
-       hs.MaTT AS MaTTHoSo,
-       DATEDIFF(DAY, CAST(SYSDATETIME() AS DATE), nn.HanXuLy) AS SoNgayConLai,
-       dbo.fn_TinhTrangHan(nn.MaTT, nn.HanXuLy,
-           ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'NHAC_TRUOC_HAN_NGAY'), 2)) AS TinhTrangHan
+       hs.MaTT AS MaTTHoSo, hs.LyDo AS LyDoHuyKetThuc,
+       CASE WHEN hs.MaTT = 'DAGUI' THEN DATEDIFF(DAY, CAST(SYSDATETIME() AS DATE), nn.HanXuLy) END AS SoNgayConLai,
+       dbo.fn_TinhTrangHan(hs.MaTT, nn.MaTT, nn.HanXuLy, m.MocNhac) AS TinhTrangHan
 FROM dbo.NguoiNhanHoSo nn
 JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS
 JOIN dbo.DonVi dvn       ON dvn.MaDV = nn.MaDVNhan
@@ -572,17 +725,20 @@ JOIN dbo.KhoiCongTac k   ON k.MaKhoi = hs.MaKhoi
 JOIN dbo.MucDoXuLy md    ON md.MaMucDo = hs.MaMucDo
 JOIN dbo.TrangThai tt    ON tt.MaTT = nn.MaTT
 LEFT JOIN dbo.CanBo cb   ON cb.MaCB = nn.MaCBXuLy
-WHERE hs.MaTT IN ('DAGUI', 'KETTHUC');
+CROSS JOIN (SELECT dbo.fn_CongNgayLamViec(CAST(SYSDATETIME() AS DATE),
+                   ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'NHAC_TRUOC_HAN_NGAY'), 2)) AS MocNhac) m
+WHERE hs.MaTT IN ('DAGUI', 'KETTHUC', 'HUY');
 GO
 
--- 2.2 Tiến độ của mỗi hồ sơ: tính từ các dòng nhận, KHÔNG lưu thành cột (tránh dữ liệu lệch nhau)
+-- 2.2 Tiến độ của mỗi hồ sơ: tính từ các dòng nhận, KHÔNG lưu thành cột (tránh dữ liệu lệch nhau).
+--     Chỉ tính quá hạn khi hồ sơ còn đang xử lý (đã kết thúc hoặc đã hủy thì không còn quá hạn).
 CREATE OR ALTER VIEW dbo.v_TienDoHoSo
 AS
 SELECT hs.MaHS, hs.KyHieuHS, hs.TenHS, hs.MaDVTao, hs.NguoiTao, hs.NgayGui, hs.HanXuLy, hs.MaTT,
        COUNT(nn.MaNN)                                                                  AS SoDonViNhan,
        SUM(CASE WHEN nn.NhiemVu <> N'Để biết' THEN 1 ELSE 0 END)                       AS SoCanXuLy,
        SUM(CASE WHEN nn.NhiemVu <> N'Để biết' AND nn.MaTT IN ('DAXL', 'DACHUYEN') THEN 1 ELSE 0 END) AS SoDaXuLy,
-       SUM(CASE WHEN nn.NhiemVu <> N'Để biết' AND nn.MaTT NOT IN ('DAXL', 'DACHUYEN')
+       SUM(CASE WHEN hs.MaTT = 'DAGUI' AND nn.NhiemVu <> N'Để biết' AND nn.MaTT NOT IN ('DAXL', 'DACHUYEN')
                  AND nn.HanXuLy < CAST(SYSDATETIME() AS DATE) THEN 1 ELSE 0 END)        AS SoQuaHan,
        SUM(CASE WHEN nn.NhiemVu = N'Để biết' AND nn.MaTT <> 'DAQT' THEN 1 ELSE 0 END)  AS SoChuaQuanTriet,
        CAST(100.0 * SUM(CASE WHEN nn.NhiemVu <> N'Để biết' AND nn.MaTT IN ('DAXL', 'DACHUYEN') THEN 1 ELSE 0 END)
@@ -590,6 +746,14 @@ SELECT hs.MaHS, hs.KyHieuHS, hs.TenHS, hs.MaDVTao, hs.NguoiTao, hs.NgayGui, hs.H
 FROM dbo.HoSoCongViec hs
 LEFT JOIN dbo.NguoiNhanHoSo nn ON nn.MaHS = hs.MaHS
 GROUP BY hs.MaHS, hs.KyHieuHS, hs.TenHS, hs.MaDVTao, hs.NguoiTao, hs.NgayGui, hs.HanXuLy, hs.MaTT;
+GO
+
+-- 2.3 Danh bạ cán bộ cho ứng dụng: không có cột mật khẩu, muối
+CREATE OR ALTER VIEW dbo.v_CanBo
+AS
+SELECT cb.MaCB, cb.HoTen, cb.CapBac, cb.ChucVu, cb.MaDV, dv.TenDV, cb.TenDangNhap, cb.CoMat, cb.ConHoatDong,
+       cb.PhaiDoiMatKhau, cb.KhoaDen, cb.NgayTao
+FROM dbo.CanBo cb JOIN dbo.DonVi dv ON dv.MaDV = cb.MaDV;
 GO
 
 /* ============================ 3. TRIGGER ============================ */
@@ -646,6 +810,143 @@ GO
 
 /* ============================ 4. THỦ TỤC NGHIỆP VỤ ============================ */
 
+/* ---------- 4.0 Phiên làm việc, kiểm tra quyền, ghi nhật ký phía máy chủ ----------
+   - Ứng dụng kết nối bằng tài khoản thuộc vai trò r_UngDung: chỉ được gọi thủ tục và đọc danh mục (xem cuối phần 2).
+   - sp_DangNhap trả về MaPhien. MỖI LẦN mở kết nối, ứng dụng gọi sp_GanPhien @MaPhien trước, có thể gộp một lệnh:
+         EXEC dbo.sp_GanPhien @MaPhien; EXEC dbo.sp_GuiHoSo @MaHS = 5, @MaCB = 'CB02';
+     sp_GanPhien kiểm tra phiên còn hạn rồi gắn MaCB vào SESSION_CONTEXT (chỉ đọc). Mọi thủ tục so @MaCB truyền vào
+     với MaCB của phiên (sp_KiemTraNguoiGoi), nên không thao tác thay người khác được.
+   - Quyền chức năng đọc từ VaiTro_ChucNang (sp_KiemTraQuyen), không viết cứng vai trò trong thủ tục.
+   - Script quản trị và SQL Agent Job (db_owner, không có phiên) được bỏ qua kiểm tra. */
+
+-- Ghi nhật ký phía máy chủ (dùng nội bộ, không cấp cho ứng dụng). Hành động có CoGhi = 0 trong danh mục thì không ghi.
+CREATE OR ALTER PROCEDURE dbo.sp_NK_Ghi
+    @MaHD VARCHAR(20), @DoiTuong VARCHAR(30) = NULL, @MaDoiTuong VARCHAR(50) = NULL, @NoiDung NVARCHAR(1000) = NULL,
+    @KetQua BIT = 1, @MaCB VARCHAR(10) = NULL, @MaPhien UNIQUEIDENTIFIER = NULL, @DiaChiIP VARCHAR(45) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT INTO dbo.NhatKyHoatDong (MaCB, MaHD, KetQua, DoiTuong, MaDoiTuong, NoiDung, MaPhien, DiaChiIP)
+    SELECT ISNULL(@MaCB, CAST(SESSION_CONTEXT(N'MaCB') AS VARCHAR(10))), @MaHD, @KetQua, @DoiTuong, @MaDoiTuong, @NoiDung,
+           ISNULL(@MaPhien, CAST(SESSION_CONTEXT(N'MaPhien') AS UNIQUEIDENTIFIER)),
+           COALESCE(@DiaChiIP, CAST(SESSION_CONTEXT(N'DiaChiIP') AS VARCHAR(45)), CAST(CONNECTIONPROPERTY('client_net_address') AS VARCHAR(45)))
+    FROM dbo.LoaiHanhDong
+    WHERE MaHD = @MaHD AND CoGhi = 1;
+END;
+GO
+
+-- Người gọi phải đúng là người đã đăng nhập ở phiên của kết nối này, và đã đổi mật khẩu ban đầu
+CREATE OR ALTER PROCEDURE dbo.sp_KiemTraNguoiGoi
+    @MaCB VARCHAR(10)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Phien VARCHAR(10) = CAST(SESSION_CONTEXT(N'MaCB') AS VARCHAR(10));
+    IF @Phien IS NULL
+    BEGIN
+        IF ISNULL(IS_MEMBER('db_owner'), 0) = 1 RETURN;          -- script quản trị, SQL Agent Job
+        THROW 50150, N'Chưa đăng nhập hoặc phiên làm việc đã hết hạn. Đề nghị đăng nhập lại.', 1;
+    END;
+    IF @MaCB IS NULL OR @MaCB <> @Phien
+        THROW 50151, N'Không được thao tác thay cho người khác.', 1;
+    IF EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND PhaiDoiMatKhau = 1)
+        THROW 50152, N'Đồng chí phải đổi mật khẩu ban đầu trước khi dùng chức năng khác.', 1;
+END;
+GO
+
+-- Người gọi có ít nhất một chức năng trong danh sách (ví dụ '4.5,5.3') theo phân quyền VaiTro_ChucNang
+CREATE OR ALTER PROCEDURE dbo.sp_KiemTraQuyen
+    @MaCB VARCHAR(10), @DanhSachCN VARCHAR(50)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    EXEC dbo.sp_KiemTraNguoiGoi @MaCB;
+    IF SESSION_CONTEXT(N'MaCB') IS NULL AND ISNULL(IS_MEMBER('db_owner'), 0) = 1 RETURN;
+    IF NOT EXISTS (SELECT 1
+                   FROM dbo.CanBo_VaiTro v
+                   JOIN dbo.VaiTro_ChucNang q ON q.MaVT = v.MaVT
+                   JOIN dbo.CanBo cb ON cb.MaCB = v.MaCB AND cb.ConHoatDong = 1
+                   WHERE v.MaCB = @MaCB AND q.MaCN IN (SELECT LTRIM(RTRIM(value)) FROM STRING_SPLIT(@DanhSachCN, ',')))
+    BEGIN
+        DECLARE @Msg NVARCHAR(200) = N'Đồng chí không được phân quyền chức năng ' + CAST(@DanhSachCN AS NVARCHAR(50)) + N'.';
+        THROW 50160, @Msg, 1;
+    END;
+END;
+GO
+
+-- Gắn phiên vào kết nối: kiểm tra phiên còn hạn, cập nhật thời điểm hoạt động, đặt SESSION_CONTEXT chỉ đọc
+CREATE OR ALTER PROCEDURE dbo.sp_GanPhien
+    @MaPhien UNIQUEIDENTIFIER
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @MaCB VARCHAR(10), @BatDau DATETIME2(0), @HoatDongCuoi DATETIME2(0), @IP VARCHAR(45), @Bay DATETIME2(0) = SYSDATETIME(),
+            @Hien UNIQUEIDENTIFIER = CAST(SESSION_CONTEXT(N'MaPhien') AS UNIQUEIDENTIFIER),
+            @PhutCho INT  = ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'PHIEN_KHONG_HOAT_DONG_PHUT'), 30),
+            @GioToiDa INT = ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'PHIEN_TOI_DA_GIO'), 12);
+    IF @Hien IS NOT NULL AND @Hien <> @MaPhien
+        THROW 50151, N'Kết nối này đã gắn với phiên làm việc khác.', 1;
+    SELECT @MaCB = p.MaCB, @BatDau = p.BatDau, @HoatDongCuoi = p.HoatDongCuoi, @IP = p.DiaChiIP
+    FROM dbo.PhienDangNhap p
+    JOIN dbo.CanBo cb ON cb.MaCB = p.MaCB AND cb.ConHoatDong = 1
+    WHERE p.MaPhien = @MaPhien AND p.KetThuc IS NULL;
+    IF @MaCB IS NULL
+        THROW 50150, N'Phiên làm việc không hợp lệ hoặc đã kết thúc. Đề nghị đăng nhập lại.', 1;
+    IF @HoatDongCuoi < DATEADD(MINUTE, -@PhutCho, @Bay) OR @BatDau < DATEADD(HOUR, -@GioToiDa, @Bay)
+    BEGIN
+        UPDATE dbo.PhienDangNhap SET KetThuc = @Bay, LyDoKetThuc = 'HET_HAN' WHERE MaPhien = @MaPhien;
+        EXEC dbo.sp_NK_Ghi @MaHD = 'HET_PHIEN', @MaCB = @MaCB, @MaPhien = @MaPhien, @DiaChiIP = @IP;
+        THROW 50150, N'Phiên làm việc đã hết hạn. Đề nghị đăng nhập lại.', 1;
+    END;
+    IF @HoatDongCuoi < DATEADD(MINUTE, -1, @Bay)    -- tối đa một lần ghi mỗi phút
+        UPDATE dbo.PhienDangNhap SET HoatDongCuoi = @Bay WHERE MaPhien = @MaPhien;
+    IF @Hien IS NULL
+    BEGIN
+        EXEC sp_set_session_context @key = N'MaCB',     @value = @MaCB,    @read_only = 1;
+        EXEC sp_set_session_context @key = N'MaPhien',  @value = @MaPhien, @read_only = 1;
+        IF @IP IS NOT NULL
+            EXEC sp_set_session_context @key = N'DiaChiIP', @value = @IP,  @read_only = 1;
+    END;
+END;
+GO
+
+-- Đăng xuất (chức năng 1.1): kết thúc phiên, ghi nhật ký phía máy chủ
+CREATE OR ALTER PROCEDURE dbo.sp_DangXuat
+    @MaPhien UNIQUEIDENTIFIER
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @MaCB VARCHAR(10), @IP VARCHAR(45);
+    UPDATE dbo.PhienDangNhap
+    SET KetThuc = SYSDATETIME(), LyDoKetThuc = 'DANG_XUAT', @MaCB = MaCB, @IP = DiaChiIP
+    WHERE MaPhien = @MaPhien AND KetThuc IS NULL;
+    IF @MaCB IS NOT NULL
+        EXEC dbo.sp_NK_Ghi @MaHD = 'DANG_XUAT', @MaCB = @MaCB, @MaPhien = @MaPhien, @DiaChiIP = @IP;
+END;
+GO
+
+-- Gửi thông báo sự kiện tới đơn vị nhận (dùng nội bộ): người xử lý, nếu có, và chỉ huy đơn vị.
+-- Thông báo sự kiện không chống trùng theo ngày (ChongTrung = 0): điều chỉnh hai lần thì báo cả hai lần.
+CREATE OR ALTER PROCEDURE dbo.sp_ThongBaoDonViNhan
+    @MaHS INT, @Loai VARCHAR(12), @NoiDung NVARCHAR(300), @MaNN INT = NULL, @ChiChuaXong BIT = 1, @BoQua VARCHAR(10) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT INTO dbo.ThongBao (MaCBNhan, Loai, MaHS, NoiDung, ChongTrung)
+    SELECT DISTINCT cb.MaCB, @Loai, @MaHS, @NoiDung, 0
+    FROM dbo.NguoiNhanHoSo nn
+    JOIN dbo.CanBo cb ON cb.ConHoatDong = 1
+         AND (cb.MaCB = nn.MaCBXuLy
+              OR (cb.MaDV = nn.MaDVNhan AND EXISTS (SELECT 1 FROM dbo.CanBo_VaiTro v WHERE v.MaCB = cb.MaCB AND v.MaVT = 'CHIHUY')))
+    WHERE nn.MaHS = @MaHS
+      AND (@MaNN IS NULL OR nn.MaNN = @MaNN)
+      AND (@ChiChuaXong = 0 OR nn.MaTT IN ('CHUAXEM', 'DAXEM', 'DANGXL'))
+      AND (@BoQua IS NULL OR cb.MaCB <> @BoQua)
+      AND EXISTS (SELECT 1 FROM dbo.LoaiThongBao l WHERE l.MaLoai = @Loai AND l.ConDung = 1);
+END;
+GO
+
+
 /* ---------- 4.1 Tài khoản: quản trị cấp tài khoản phía máy chủ; người dùng tự đổi mật khẩu ----------
    Quy trình: quản trị cấp tài khoản (sp_TaoTaiKhoan) -> hệ thống sinh mật khẩu ban đầu, hiện cho quản trị một lần
    -> quản trị trao trực tiếp cho cán bộ -> cán bộ đăng nhập, bị bắt buộc đổi sang mật khẩu của riêng mình (sp_DoiMatKhau).
@@ -690,7 +991,7 @@ BEGIN
 END;
 GO
 
--- Quản trị cấp tài khoản mới (chức năng 8.2, 9.1) - thao tác phía máy chủ, chỉ vai trò QUANTRI được làm.
+-- Quản trị cấp tài khoản mới (chức năng 8.2, 9.1) - chỉ người có quyền 9.1.
 -- Hệ thống sinh mật khẩu ban đầu, hiện cho quản trị đúng một lần để trao cho cán bộ;
 -- cán bộ phải đổi mật khẩu ở lần đăng nhập đầu tiên, mật khẩu ban đầu hết hạn sau 7 ngày.
 CREATE OR ALTER PROCEDURE dbo.sp_TaoTaiKhoan
@@ -699,89 +1000,97 @@ CREATE OR ALTER PROCEDURE dbo.sp_TaoTaiKhoan
 AS
 BEGIN
     SET NOCOUNT ON; SET XACT_ABORT ON;
-    IF dbo.fn_CoVaiTro(@MaQuanTri, 'QUANTRI') = 0
-        THROW 50106, N'Chỉ quản trị hệ thống được cấp tài khoản.', 1;
-    DECLARE @MK NVARCHAR(10), @Muoi BINARY(16) = CRYPT_GEN_RANDOM(16), @Han DATETIME2(0) = DATEADD(DAY, 7, SYSDATETIME());
+    EXEC dbo.sp_KiemTraQuyen @MaQuanTri, '9.1';
+    IF NOT EXISTS (SELECT 1 FROM dbo.DonVi WHERE MaDV = @MaDV AND ConHoatDong = 1)
+        THROW 50103, N'Đơn vị không tồn tại hoặc đã ngừng hoạt động.', 1;
+    IF NOT EXISTS (SELECT 1 FROM dbo.VaiTro WHERE MaVT = @MaVT)
+        THROW 50104, N'Vai trò không hợp lệ.', 1;
+    DECLARE @MK NVARCHAR(10), @Muoi BINARY(16) = CRYPT_GEN_RANDOM(16), @Han DATETIME2(0) = DATEADD(DAY, 7, SYSDATETIME()),
+            @ND NVARCHAR(1000) = N'Cấp tài khoản ' + CAST(@TenDangNhap AS NVARCHAR(30)) + N', vai trò ' + CAST(@MaVT AS NVARCHAR(10));
     EXEC dbo.sp_SinhMatKhauBanDau @MatKhau = @MK OUTPUT;
     BEGIN TRAN;
         INSERT INTO dbo.CanBo (MaCB, HoTen, CapBac, ChucVu, MaDV, TenDangNhap, MatKhauHash, Muoi, PhaiDoiMatKhau, HanMatKhauBanDau)
         VALUES (@MaCB, @HoTen, @CapBac, @ChucVu, @MaDV, @TenDangNhap,
                 HASHBYTES('SHA2_512', @Muoi + CONVERT(VARBINARY(200), @MK)), @Muoi, 1, @Han);
         INSERT INTO dbo.CanBo_VaiTro (MaCB, MaVT) VALUES (@MaCB, @MaVT);
+        EXEC dbo.sp_NK_Ghi @MaHD = 'CAP_TAI_KHOAN', @DoiTuong = 'CanBo', @MaDoiTuong = @MaCB, @NoiDung = @ND, @MaCB = @MaQuanTri;
     COMMIT;
     SELECT @MaCB AS MaCB, @HoTen AS HoTen, @TenDangNhap AS TenDangNhap, @MK AS MatKhauBanDau, @Han AS HetHanLuc;
 END;
 GO
 
--- Quản trị đặt lại mật khẩu khi cán bộ quên mật khẩu hoặc mật khẩu ban đầu hết hạn; đồng thời mở khóa tài khoản
+-- Quản trị đặt lại mật khẩu khi cán bộ quên mật khẩu hoặc mật khẩu ban đầu hết hạn; mở khóa tài khoản
+-- và kết thúc mọi phiên đang mở của cán bộ đó.
 CREATE OR ALTER PROCEDURE dbo.sp_DatLaiMatKhau
     @MaCB VARCHAR(10), @MaQuanTri VARCHAR(10), @MatKhauBanDau NVARCHAR(10) = NULL OUTPUT, @HienKetQua BIT = 1
 AS
 BEGIN
-    SET NOCOUNT ON;
-    IF dbo.fn_CoVaiTro(@MaQuanTri, 'QUANTRI') = 0
-        THROW 50106, N'Chỉ quản trị hệ thống được đặt lại mật khẩu.', 1;
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    EXEC dbo.sp_KiemTraQuyen @MaQuanTri, '9.1';
     IF NOT EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND ConHoatDong = 1)
         THROW 50107, N'Tài khoản không tồn tại hoặc đã bị khóa.', 1;
     DECLARE @Muoi BINARY(16) = CRYPT_GEN_RANDOM(16), @Han DATETIME2(0) = DATEADD(DAY, 7, SYSDATETIME());
     EXEC dbo.sp_SinhMatKhauBanDau @MatKhau = @MatKhauBanDau OUTPUT;
-    UPDATE dbo.CanBo
-    SET Muoi = @Muoi, MatKhauHash = HASHBYTES('SHA2_512', @Muoi + CONVERT(VARBINARY(200), @MatKhauBanDau)),
-        PhaiDoiMatKhau = 1, HanMatKhauBanDau = @Han, SoLanSai = 0, KhoaDen = NULL
-    WHERE MaCB = @MaCB;
+    BEGIN TRAN;
+        UPDATE dbo.CanBo
+        SET Muoi = @Muoi, MatKhauHash = HASHBYTES('SHA2_512', @Muoi + CONVERT(VARBINARY(200), @MatKhauBanDau)),
+            PhaiDoiMatKhau = 1, HanMatKhauBanDau = @Han, SoLanSai = 0, KhoaDen = NULL
+        WHERE MaCB = @MaCB;
+        UPDATE dbo.PhienDangNhap SET KetThuc = SYSDATETIME(), LyDoKetThuc = 'DAT_LAI' WHERE MaCB = @MaCB AND KetThuc IS NULL;
+        EXEC dbo.sp_NK_Ghi @MaHD = 'CAP_TAI_KHOAN', @DoiTuong = 'CanBo', @MaDoiTuong = @MaCB,
+                           @NoiDung = N'Đặt lại mật khẩu, mở khóa tài khoản', @MaCB = @MaQuanTri;
+    COMMIT;
     IF @HienKetQua = 1
         SELECT cb.MaCB, cb.HoTen, cb.TenDangNhap, @MatKhauBanDau AS MatKhauBanDau, @Han AS HetHanLuc
         FROM dbo.CanBo cb WHERE cb.MaCB = @MaCB;
 END;
 GO
 
--- Đăng nhập (chức năng 1.1). Kết quả có cột PhaiDoiMatKhau: = 1 thì ứng dụng chuyển ngay sang màn hình
--- đổi mật khẩu và không cho dùng chức năng khác cho đến khi đổi xong.
--- Nhật ký: client ghi DANG_NHAP (thành công) hoặc DANG_NHAP_LOI (KetQua = 0, NoiDung = tên đăng nhập, mã lỗi).
+-- Đăng nhập (chức năng 1.1). Trả về MaPhien: ứng dụng giữ lại và gọi sp_GanPhien mỗi lần mở kết nối.
+-- PhaiDoiMatKhau = 1 thì ứng dụng chuyển ngay sang màn hình đổi mật khẩu (các thủ tục khác đều từ chối).
+-- Mọi trường hợp thất bại trả về CÙNG MỘT thông báo để không lộ tài khoản nào tồn tại; lý do thật ghi vào nhật ký.
+-- Đăng nhập thành công và thất bại đều do máy chủ ghi nhật ký (không phụ thuộc ứng dụng).
 CREATE OR ALTER PROCEDURE dbo.sp_DangNhap
-    @TenDangNhap VARCHAR(30), @MatKhau NVARCHAR(100)
+    @TenDangNhap VARCHAR(30), @MatKhau NVARCHAR(100), @DiaChiIP VARCHAR(45) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
-    DECLARE @MaCB VARCHAR(10), @MaTK VARCHAR(10), @KhoaDen DATETIME2(0), @SoLanSai TINYINT, @Msg NVARCHAR(200),
+    DECLARE @MaCB VARCHAR(10), @KhoaDen DATETIME2(0), @Dung BIT = 0, @LyDo NVARCHAR(200), @Loi NVARCHAR(300),
+            @MaPhien UNIQUEIDENTIFIER = NEWID(), @Bay DATETIME2(0) = SYSDATETIME(),
             @ToiDa INT = ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'DANG_NHAP_SAI_TOI_DA'), 5),
             @PhutKhoa INT = ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'KHOA_TAI_KHOAN_PHUT'), 15);
-    SELECT @MaTK = MaCB, @KhoaDen = KhoaDen FROM dbo.CanBo WHERE TenDangNhap = @TenDangNhap AND ConHoatDong = 1;
-    -- Tài khoản đang bị tạm khóa: từ chối ngay, không kiểm tra mật khẩu
-    IF @KhoaDen > SYSDATETIME()
+    SET @DiaChiIP = ISNULL(@DiaChiIP, CAST(CONNECTIONPROPERTY('client_net_address') AS VARCHAR(45)));
+    SET @Loi = N'Đăng nhập không thành công. Đề nghị kiểm tra lại tên đăng nhập và mật khẩu (sai '
+             + CAST(@ToiDa AS NVARCHAR(5)) + N' lần liên tiếp, tài khoản sẽ bị tạm khóa ' + CAST(@PhutKhoa AS NVARCHAR(5)) + N' phút).';
+    SELECT @MaCB = MaCB, @KhoaDen = KhoaDen,
+           @Dung = CASE WHEN MatKhauHash = HASHBYTES('SHA2_512', Muoi + CONVERT(VARBINARY(200), @MatKhau)) THEN 1 ELSE 0 END
+    FROM dbo.CanBo WHERE TenDangNhap = @TenDangNhap AND ConHoatDong = 1;
+    SET @LyDo = CASE WHEN @MaCB IS NULL  THEN N'Tên đăng nhập không tồn tại hoặc tài khoản đã khóa'
+                     WHEN @KhoaDen > @Bay THEN N'Đăng nhập khi tài khoản đang tạm khóa'
+                     WHEN @Dung = 0       THEN N'Sai mật khẩu' END;
+    IF @LyDo IS NOT NULL
     BEGIN
-        SET @Msg = N'Tài khoản đang tạm khóa đến ' + CONVERT(NVARCHAR(5), @KhoaDen, 108) + N' ngày '
-                 + CONVERT(NVARCHAR(10), @KhoaDen, 103) + N' do đăng nhập sai nhiều lần.';
-        THROW 50109, @Msg, 1;
-    END;
-    SELECT @MaCB = MaCB FROM dbo.CanBo
-    WHERE MaCB = @MaTK AND MatKhauHash = HASHBYTES('SHA2_512', Muoi + CONVERT(VARBINARY(200), @MatKhau));
-    IF @MaCB IS NULL
-    BEGIN
-        IF @MaTK IS NOT NULL   -- đúng tên đăng nhập, sai mật khẩu: tăng bộ đếm, đủ số lần thì khóa
-        BEGIN
+        IF @MaCB IS NOT NULL AND (@KhoaDen IS NULL OR @KhoaDen <= @Bay)   -- sai mật khẩu: tăng bộ đếm, đủ số lần thì khóa
             UPDATE dbo.CanBo
             SET SoLanSai = CASE WHEN SoLanSai + 1 >= @ToiDa THEN 0 ELSE SoLanSai + 1 END,
-                KhoaDen  = CASE WHEN SoLanSai + 1 >= @ToiDa THEN DATEADD(MINUTE, @PhutKhoa, SYSDATETIME()) END,
-                @SoLanSai = SoLanSai + 1
-            WHERE MaCB = @MaTK;
-            IF @SoLanSai >= @ToiDa
-            BEGIN
-                SET @Msg = N'Sai mật khẩu ' + CAST(@ToiDa AS NVARCHAR(5)) + N' lần liên tiếp. Tài khoản bị tạm khóa '
-                         + CAST(@PhutKhoa AS NVARCHAR(5)) + N' phút.';
-                THROW 50109, @Msg, 1;
-            END;
-            SET @Msg = N'Sai tên đăng nhập hoặc mật khẩu. Còn ' + CAST(@ToiDa - @SoLanSai AS NVARCHAR(5)) + N' lần thử trước khi tài khoản bị tạm khóa.';
-            THROW 50100, @Msg, 1;
-        END;
-        THROW 50100, N'Sai tên đăng nhập hoặc mật khẩu.', 1;
+                KhoaDen  = CASE WHEN SoLanSai + 1 >= @ToiDa THEN DATEADD(MINUTE, @PhutKhoa, @Bay) END
+            WHERE MaCB = @MaCB;
+        SET @LyDo = CAST(@TenDangNhap AS NVARCHAR(30)) + N': ' + @LyDo;
+        EXEC dbo.sp_NK_Ghi @MaHD = 'DANG_NHAP_LOI', @KetQua = 0, @MaCB = @MaCB, @NoiDung = @LyDo, @DiaChiIP = @DiaChiIP;
+        THROW 50100, @Loi, 1;
     END;
     -- Mật khẩu ban đầu chưa đổi mà đã quá hạn: phải nhờ quản trị cấp lại
-    IF EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND PhaiDoiMatKhau = 1 AND HanMatKhauBanDau < SYSDATETIME())
+    IF EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND PhaiDoiMatKhau = 1 AND HanMatKhauBanDau < @Bay)
+    BEGIN
+        EXEC dbo.sp_NK_Ghi @MaHD = 'DANG_NHAP_LOI', @KetQua = 0, @MaCB = @MaCB, @NoiDung = N'Mật khẩu ban đầu đã hết hạn', @DiaChiIP = @DiaChiIP;
         THROW 50105, N'Mật khẩu ban đầu đã hết hạn. Đề nghị quản trị hệ thống đặt lại mật khẩu.', 1;
-    UPDATE dbo.CanBo SET SoLanSai = 0, KhoaDen = NULL WHERE MaCB = @MaCB;   -- đăng nhập đúng: xóa bộ đếm
+    END;
+    -- Đăng nhập đúng: xóa bộ đếm (chỉ ghi khi cần, tránh sinh dòng lịch sử thừa), mở phiên
+    UPDATE dbo.CanBo SET SoLanSai = 0, KhoaDen = NULL WHERE MaCB = @MaCB AND (SoLanSai <> 0 OR KhoaDen IS NOT NULL);
+    INSERT INTO dbo.PhienDangNhap (MaPhien, MaCB, DiaChiIP) VALUES (@MaPhien, @MaCB, @DiaChiIP);
+    EXEC dbo.sp_NK_Ghi @MaHD = 'DANG_NHAP', @MaCB = @MaCB, @MaPhien = @MaPhien, @DiaChiIP = @DiaChiIP;
     SELECT cb.MaCB, cb.HoTen, cb.CapBac, cb.ChucVu, cb.MaDV, dv.TenDV,
-           STRING_AGG(v.MaVT, ',') AS VaiTro, cb.PhaiDoiMatKhau
+           STRING_AGG(v.MaVT, ',') AS VaiTro, cb.PhaiDoiMatKhau, @MaPhien AS MaPhien
     FROM dbo.CanBo cb JOIN dbo.DonVi dv ON dv.MaDV = cb.MaDV
     LEFT JOIN dbo.CanBo_VaiTro v ON v.MaCB = cb.MaCB
     WHERE cb.MaCB = @MaCB
@@ -790,17 +1099,25 @@ END;
 GO
 
 -- Đổi mật khẩu (chức năng 1.2): bắt buộc ở lần đăng nhập đầu tiên, sau đó người dùng tự đổi khi cần.
--- Sinh muối mới mỗi lần đổi; đổi xong thì bỏ cờ bắt buộc đổi.
+-- Phải gọi trong phiên của chính mình (sau sp_GanPhien). Sinh muối mới mỗi lần đổi; đổi xong thì bỏ cờ bắt buộc đổi.
 CREATE OR ALTER PROCEDURE dbo.sp_DoiMatKhau
     @MaCB VARCHAR(10), @MatKhauCu NVARCHAR(100), @MatKhauMoi NVARCHAR(100)
 AS
 BEGIN
     SET NOCOUNT ON;
-    DECLARE @Loi NVARCHAR(200), @TenDangNhap VARCHAR(30);
+    DECLARE @Loi NVARCHAR(200), @TenDangNhap VARCHAR(30), @Phien VARCHAR(10) = CAST(SESSION_CONTEXT(N'MaCB') AS VARCHAR(10));
+    IF @Phien IS NULL AND ISNULL(IS_MEMBER('db_owner'), 0) = 0
+        THROW 50150, N'Chưa đăng nhập hoặc phiên làm việc đã hết hạn. Đề nghị đăng nhập lại.', 1;
+    IF @Phien IS NOT NULL AND @Phien <> @MaCB
+        THROW 50151, N'Không được thao tác thay cho người khác.', 1;
     SELECT @TenDangNhap = TenDangNhap FROM dbo.CanBo
     WHERE MaCB = @MaCB AND MatKhauHash = HASHBYTES('SHA2_512', Muoi + CONVERT(VARBINARY(200), @MatKhauCu));
     IF @TenDangNhap IS NULL
+    BEGIN
+        EXEC dbo.sp_NK_Ghi @MaHD = 'DOI_MAT_KHAU', @KetQua = 0, @DoiTuong = 'CanBo', @MaDoiTuong = @MaCB,
+                           @NoiDung = N'Mật khẩu hiện tại không đúng', @MaCB = @MaCB;
         THROW 50102, N'Mật khẩu hiện tại không đúng.', 1;
+    END;
     IF @MatKhauMoi = @MatKhauCu
         THROW 50108, N'Mật khẩu mới phải khác mật khẩu hiện tại.', 1;
     SET @Loi = dbo.fn_KiemTraMatKhau(@MatKhauMoi, @TenDangNhap);
@@ -810,6 +1127,7 @@ BEGIN
     SET Muoi = @Muoi, MatKhauHash = HASHBYTES('SHA2_512', @Muoi + CONVERT(VARBINARY(200), @MatKhauMoi)),
         PhaiDoiMatKhau = 0, HanMatKhauBanDau = NULL
     WHERE MaCB = @MaCB;
+    EXEC dbo.sp_NK_Ghi @MaHD = 'DOI_MAT_KHAU', @DoiTuong = 'CanBo', @MaDoiTuong = @MaCB, @MaCB = @MaCB;
 END;
 GO
 
@@ -820,8 +1138,12 @@ AS
 BEGIN
     SET NOCOUNT ON; SET XACT_ABORT ON;
     DECLARE @MaDV VARCHAR(10), @MaTT VARCHAR(10), @NguoiTao VARCHAR(10), @MaMucDo TINYINT, @Han DATE,
-            @MaNNGoc INT, @HanGoc DATE, @So INT, @Nam SMALLINT = YEAR(SYSDATETIME()),
+            @MaNNGoc INT, @HanGoc DATE, @So SMALLINT, @Nam SMALLINT = YEAR(SYSDATETIME()),
             @HomNay DATE = CAST(SYSDATETIME() AS DATE);
+    -- Hồ sơ chuyển xử lý cấp dưới cần quyền 4.6, hồ sơ thường cần quyền 3.9
+    DECLARE @CN VARCHAR(10) = CASE WHEN EXISTS (SELECT 1 FROM dbo.HoSoCongViec WHERE MaHS = @MaHS AND MaNNGoc IS NOT NULL)
+                                   THEN '4.6' ELSE '3.9' END;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, @CN;
     BEGIN TRY
         BEGIN TRAN;
         SELECT @MaDV = MaDVTao, @MaTT = MaTT, @NguoiTao = NguoiTao, @MaMucDo = MaMucDo, @Han = HanXuLy, @MaNNGoc = MaNNGoc
@@ -888,20 +1210,26 @@ AS
 BEGIN
     SET NOCOUNT ON;
     DECLARE @MaHS INT, @MaDVNhan VARCHAR(10), @DaXem DATETIME2(0);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '4.2';
     SELECT @MaHS = MaHS, @MaDVNhan = MaDVNhan, @DaXem = NgayXem FROM dbo.NguoiNhanHoSo WHERE MaNN = @MaNN;
-    IF @MaHS IS NULL THROW 50010, N'Không tìm thấy hồ sơ đến.', 1;
+    IF @MaHS IS NULL OR EXISTS (SELECT 1 FROM dbo.HoSoCongViec WHERE MaHS = @MaHS AND MaTT = 'DUTHAO')
+        THROW 50010, N'Không tìm thấy hồ sơ đến.', 1;            -- dự thảo chưa gửi thì đơn vị nhận chưa được thấy
     IF NOT EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND MaDV = @MaDVNhan)
         THROW 50011, N'QT12: Hồ sơ này không gửi tới đơn vị của đồng chí.', 1;
-    IF @DaXem IS NULL   -- lần xem đầu: cập nhật trạng thái và ghi lịch sử hồ sơ; nhật ký thao tác do client ghi
+    IF @DaXem IS NULL   -- lần xem đầu: cập nhật trạng thái, ghi lịch sử hồ sơ; các lần sau ghi nhật ký máy chủ
     BEGIN
         UPDATE dbo.NguoiNhanHoSo
         SET NgayXem = SYSDATETIME(), MaTT = CASE WHEN MaTT = 'CHUAXEM' THEN 'DAXEM' ELSE MaTT END
         WHERE MaNN = @MaNN;
         INSERT INTO dbo.LichSuHoSo (MaHS, MaNN, MaCB, HanhDong) VALUES (@MaHS, @MaNN, @MaCB, 'XEM');
-    END;
-    -- Trả về: thông tin hồ sơ, tệp đính kèm, phản hồi
+    END
+    ELSE
+        EXEC dbo.sp_NK_Ghi @MaHD = 'XEM', @DoiTuong = 'HoSoCongViec', @MaDoiTuong = @MaHS, @MaCB = @MaCB;
+    -- Trả về: thông tin hồ sơ, tệp đính kèm (không có đường dẫn, tải qua sp_LayTep), phản hồi
     SELECT * FROM dbo.v_HoSoDen WHERE MaNN = @MaNN;
-    SELECT MaTep, TenTep, LoaiTep, KichThuocKB, DuongDan FROM dbo.TepDinhKem WHERE MaHS = @MaHS AND MaPH IS NULL;
+    SELECT t.MaTep, t.MaPH, t.TenTep, t.LoaiTep, t.KichThuocKB, t.NgayTaiLen FROM dbo.TepDinhKem t
+    LEFT JOIN dbo.PhanHoi ph ON ph.MaPH = t.MaPH
+    WHERE t.MaHS = @MaHS AND (t.MaPH IS NULL OR ph.MaNN IS NULL OR ph.MaNN = @MaNN);
     SELECT ph.MaPH, ph.MaPHCha, cb.HoTen, ph.NoiDung, ph.ThoiGian
     FROM dbo.PhanHoi ph JOIN dbo.CanBo cb ON cb.MaCB = ph.MaCB
     WHERE ph.MaHS = @MaHS AND (ph.MaNN IS NULL OR ph.MaNN = @MaNN)
@@ -938,7 +1266,7 @@ GO
    - Chống dồn việc: người có số việc đang làm ≥ ngưỡng bị xếp sau người chưa quá tải.
    - Độ tin cậy  : khoảng cách điểm người thứ 1 và thứ 2, chia cho mức "chênh rõ ràng", tối đa 1.
    Chỉ xét cán bộ của đơn vị nhận, đang hoạt động và có mặt (QT07). Hệ thống chỉ gợi ý, chỉ huy quyết định.
-   Mỗi lần gợi ý được ghi vào lịch sử hồ sơ (kèm độ tin cậy, cảnh báo) và từ đó vào nhật ký hoạt động. */
+   Mỗi lần gợi ý lưu vào GoiYLan (trọng số, độ tin cậy, cảnh báo thành cột) và lịch sử hồ sơ. */
 CREATE OR ALTER PROCEDURE dbo.sp_GoiYNguoiXuLy
     @MaNN INT, @MaCB VARCHAR(10)
 AS
@@ -951,6 +1279,11 @@ BEGIN
     FROM dbo.NguoiNhanHoSo nn JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS
     WHERE nn.MaNN = @MaNN AND nn.NhiemVu <> N'Để biết';
     IF @MaHS IS NULL THROW 50020, N'Không có dòng nhận cần giao người xử lý.', 1;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '4.3';
+    IF NOT EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND MaDV = @MaDVNhan)
+        THROW 50022, N'Chỉ chỉ huy hoặc trợ lý của đơn vị nhận được xem gợi ý.', 1;
+    IF EXISTS (SELECT 1 FROM dbo.HoSoCongViec WHERE MaHS = @MaHS AND MaTT <> 'DAGUI')
+        THROW 50023, N'Hồ sơ đã kết thúc hoặc đã hủy.', 1;
 
     -- Tham số từ bảng cấu hình (có giá trị mặc định nếu chưa cấu hình)
     DECLARE @BoTrongSo NVARCHAR(100) = ISNULL((SELECT GiaTri FROM dbo.CauHinh
@@ -1018,19 +1351,21 @@ BEGIN
         SET @CanhBao += N'Đơn vị có ít hơn 3 cán bộ có mặt. ';
     SET @CanhBao = NULLIF(RTRIM(@CanhBao), N'');
 
-    SET @Lan = ISNULL((SELECT MAX(LanGoiY) FROM dbo.GoiYNguoiXuLy WHERE MaNN = @MaNN), 0) + 1;
+    SET @Lan = ISNULL((SELECT MAX(LanGoiY) FROM dbo.GoiYLan WHERE MaNN = @MaNN), 0) + 1;
     SELECT @TomTat = LEFT(N'Gợi ý: ' + STRING_AGG(cb.HoTen + N' (' + REPLACE(CAST(CAST(d.DiemTong AS DECIMAL(3,2)) AS NVARCHAR(10)), N'.', N',') + N')', N', ')
                           WITHIN GROUP (ORDER BY d.XepHang)
                      + N'. Độ tin cậy: ' + ISNULL(REPLACE(CAST(CAST(@DoTinCay AS DECIMAL(3,2)) AS NVARCHAR(10)), N'.', N','), N'-')
                      + ISNULL(N'. ' + @CanhBao, N''), 300)
     FROM @Diem d JOIN dbo.CanBo cb ON cb.MaCB = d.MaCB WHERE d.XepHang <= 3;
     BEGIN TRAN;
-    INSERT INTO dbo.GoiYNguoiXuLy (MaNN, LanGoiY, XepHang, MaCBGoiY, DiemChuyenMon, DiemKinhNghiem, DiemItViec, DiemTongHop, LyDo, NguoiYeuCau)
+    INSERT INTO dbo.GoiYLan (MaNN, LanGoiY, NguoiYeuCau, TrongSo, DoTinCay, CanhBao)
+    VALUES (@MaNN, @Lan, @MaCB, @BoTrongSo, @DoTinCay, @CanhBao);
+    INSERT INTO dbo.GoiYNguoiXuLy (MaNN, LanGoiY, XepHang, MaCBGoiY, DiemChuyenMon, DiemKinhNghiem, DiemItViec, DiemTongHop, LyDo)
     SELECT @MaNN, @Lan, XepHang, MaCB, D1, D2, D3, DiemTong,
            LEFT(CASE WHEN LaChinh = 1 THEN N'Phụ trách chính khối' WHEN D1 > 0 THEN N'Phụ trách phụ khối' ELSE N'Không phụ trách khối' END
                 + N'; đúng hạn ' + CAST(DungHan AS NVARCHAR(5)) + N'/' + CAST(TongXong AS NVARCHAR(5)) + N' hồ sơ cùng khối (12 tháng)'
                 + N'; đang làm ' + CAST(SoViec AS NVARCHAR(5)) + N' việc'
-                + CASE WHEN SoViec >= @NguongTai THEN N' (quá tải)' ELSE N'' END, 200), @MaCB
+                + CASE WHEN SoViec >= @NguongTai THEN N' (quá tải)' ELSE N'' END, 200)
     FROM @Diem WHERE XepHang <= 3;
     INSERT INTO dbo.LichSuHoSo (MaHS, MaNN, MaCB, HanhDong, GhiChu) VALUES (@MaHS, @MaNN, @MaCB, 'GOI_Y', @TomTat);
     COMMIT;
@@ -1056,20 +1391,23 @@ GO
 
 
 
--- 4.6 Giao / đổi người xử lý (chức năng 4.3; QT07)
+-- 4.6 Giao / đổi người xử lý (chức năng 4.3; QT07). Báo cho người được giao và người bị thay (nếu có).
 CREATE OR ALTER PROCEDURE dbo.sp_GiaoNguoiXuLy
     @MaNN INT, @MaCBXuLy VARCHAR(10), @MaCB VARCHAR(10)
 AS
 BEGIN
     SET NOCOUNT ON; SET XACT_ABORT ON;
-    DECLARE @MaHS INT, @MaDVNhan VARCHAR(10), @Cu VARCHAR(10), @MaTT VARCHAR(10), @NhiemVu NVARCHAR(10);
-    SELECT @MaHS = MaHS, @MaDVNhan = MaDVNhan, @Cu = MaCBXuLy, @MaTT = MaTT, @NhiemVu = NhiemVu
-    FROM dbo.NguoiNhanHoSo WHERE MaNN = @MaNN;
+    DECLARE @MaHS INT, @MaDVNhan VARCHAR(10), @Cu VARCHAR(10), @MaTT VARCHAR(10), @NhiemVu NVARCHAR(10),
+            @MaTTHS VARCHAR(8), @TenHS NVARCHAR(300);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '4.3';
+    SELECT @MaHS = nn.MaHS, @MaDVNhan = nn.MaDVNhan, @Cu = nn.MaCBXuLy, @MaTT = nn.MaTT, @NhiemVu = nn.NhiemVu,
+           @MaTTHS = hs.MaTT, @TenHS = hs.TenHS
+    FROM dbo.NguoiNhanHoSo nn JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS WHERE nn.MaNN = @MaNN;
     IF @MaHS IS NULL THROW 50030, N'Không tìm thấy hồ sơ đến.', 1;
+    IF @MaTTHS <> 'DAGUI' THROW 50036, N'Hồ sơ đã kết thúc hoặc đã hủy, không giao việc được.', 1;
     IF @NhiemVu = N'Để biết' THROW 50031, N'Hồ sơ để biết không cần giao người xử lý.', 1;
     IF @MaTT IN ('DAXL', 'DACHUYEN') THROW 50032, N'Hồ sơ đã xử lý xong hoặc đã chuyển, không giao lại được.', 1;
     IF NOT EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND MaDV = @MaDVNhan)
-       OR (dbo.fn_CoVaiTro(@MaCB, 'CHIHUY') = 0 AND dbo.fn_CoVaiTro(@MaCB, 'TROLY') = 0)
         THROW 50033, N'Chỉ chỉ huy hoặc trợ lý của đơn vị nhận được giao việc.', 1;
     IF NOT EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCBXuLy AND MaDV = @MaDVNhan AND ConHoatDong = 1 AND CoMat = 1)
         THROW 50034, N'Người được giao phải là cán bộ của đơn vị nhận và đang có mặt.', 1;
@@ -1086,7 +1424,14 @@ BEGIN
     -- Ghi lựa chọn của chỉ huy so với lần gợi ý gần nhất (để đánh giá chất lượng gợi ý)
     UPDATE dbo.GoiYNguoiXuLy SET DuocChon = CASE WHEN MaCBGoiY = @MaCBXuLy THEN 1 ELSE 0 END
     WHERE MaNN = @MaNN AND DuocChon IS NULL
-      AND LanGoiY = (SELECT MAX(LanGoiY) FROM dbo.GoiYNguoiXuLy WHERE MaNN = @MaNN);
+      AND LanGoiY = (SELECT MAX(LanGoiY) FROM dbo.GoiYLan WHERE MaNN = @MaNN);
+    -- Báo người được giao và người bị thay (không báo chính người giao)
+    INSERT INTO dbo.ThongBao (MaCBNhan, Loai, MaHS, NoiDung, ChongTrung)
+    SELECT x.MaCBNhan, 'GIAO_VIEC', @MaHS, x.NoiDung, 0
+    FROM (VALUES (@MaCBXuLy, LEFT(N'Đồng chí được giao xử lý hồ sơ: ' + @TenHS, 300)),
+                 (@Cu,       LEFT(N'Hồ sơ đã được giao cho đồng chí khác xử lý: ' + @TenHS, 300))) x (MaCBNhan, NoiDung)
+    WHERE x.MaCBNhan IS NOT NULL AND x.MaCBNhan <> @MaCB
+      AND EXISTS (SELECT 1 FROM dbo.LoaiThongBao WHERE MaLoai = 'GIAO_VIEC' AND ConDung = 1);
     COMMIT;
 END;
 GO
@@ -1098,7 +1443,10 @@ AS
 BEGIN
     SET NOCOUNT ON;
     DECLARE @MaHS INT, @MaDVNhan VARCHAR(10), @NhiemVu NVARCHAR(10), @MaTT VARCHAR(10);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '4.4';
     SELECT @MaHS = MaHS, @MaDVNhan = MaDVNhan, @NhiemVu = NhiemVu, @MaTT = MaTT FROM dbo.NguoiNhanHoSo WHERE MaNN = @MaNN;
+    IF EXISTS (SELECT 1 FROM dbo.HoSoCongViec WHERE MaHS = @MaHS AND MaTT NOT IN ('DAGUI', 'KETTHUC'))
+        THROW 50043, N'Hồ sơ chưa gửi hoặc đã bị hủy.', 1;
     IF @NhiemVu IS NULL OR @NhiemVu <> N'Để biết' THROW 50040, N'Chỉ hồ sơ để biết mới cần xác nhận quán triệt.', 1;
     IF @MaTT = 'DAQT' THROW 50041, N'Hồ sơ đã được xác nhận quán triệt.', 1;
     IF NOT EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND MaDV = @MaDVNhan)
@@ -1111,60 +1459,98 @@ END;
 GO
 
 -- 4.8 Gửi phản hồi, trao đổi (chức năng 4.5, 5.3; QT11)
+--   - Đơn vị nhận chỉ viết trên phần việc của đơn vị mình (tự điền @MaNN nếu để trống); báo người lập.
+--   - Bên lập viết cho một đơn vị (@MaNN) thì báo đơn vị đó; viết chung (@MaNN rỗng) thì báo mọi đơn vị chưa xong.
 CREATE OR ALTER PROCEDURE dbo.sp_GuiPhanHoi
     @MaHS INT, @MaCB VARCHAR(10), @NoiDung NVARCHAR(2000), @MaNN INT = NULL, @MaPHCha INT = NULL
 AS
 BEGIN
     SET NOCOUNT ON; SET XACT_ABORT ON;
-    DECLARE @NguoiTao VARCHAR(10), @NguoiNhanTB VARCHAR(10), @MaPH INT;
+    DECLARE @NguoiTao VARCHAR(10), @MaDVTao VARCHAR(10), @MaTT VARCHAR(8), @MaDV VARCHAR(10), @MaNNCuaToi INT,
+            @MaPH INT, @Tom NVARCHAR(300), @ChiChuaXong BIT;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '4.5,5.3';
     IF NOT EXISTS (SELECT 1 FROM dbo.fn_HoSoDuocXem(@MaCB) WHERE MaHS = @MaHS)
         THROW 50050, N'QT12: Đồng chí không có quyền trên hồ sơ này.', 1;
-    IF EXISTS (SELECT 1 FROM dbo.HoSoCongViec WHERE MaHS = @MaHS AND MaTT <> 'DAGUI')
-        THROW 50051, N'Chỉ trao đổi trên hồ sơ đang xử lý.', 1;
-    SELECT @NguoiTao = NguoiTao FROM dbo.HoSoCongViec WHERE MaHS = @MaHS;
+    SELECT @NguoiTao = NguoiTao, @MaDVTao = MaDVTao, @MaTT = MaTT FROM dbo.HoSoCongViec WHERE MaHS = @MaHS;
+    IF @MaTT <> 'DAGUI' THROW 50051, N'Chỉ trao đổi trên hồ sơ đang xử lý.', 1;
+    SET @NoiDung = NULLIF(LTRIM(RTRIM(@NoiDung)), N'');
+    IF @NoiDung IS NULL THROW 50055, N'Nội dung phản hồi không được để trống.', 1;
+    SELECT @MaDV = MaDV FROM dbo.CanBo WHERE MaCB = @MaCB;
+    IF @MaDV <> @MaDVTao          -- người viết thuộc đơn vị nhận
+    BEGIN
+        SELECT @MaNNCuaToi = MaNN FROM dbo.NguoiNhanHoSo WHERE MaHS = @MaHS AND MaDVNhan = @MaDV;
+        IF @MaNNCuaToi IS NULL THROW 50052, N'Đơn vị của đồng chí không nhận hồ sơ này.', 1;
+        IF @MaNN IS NULL SET @MaNN = @MaNNCuaToi;
+        IF @MaNN <> @MaNNCuaToi THROW 50053, N'Chỉ được trao đổi trên phần việc của đơn vị mình.', 1;
+    END
+    ELSE IF @MaNN IS NOT NULL AND NOT EXISTS (SELECT 1 FROM dbo.NguoiNhanHoSo WHERE MaNN = @MaNN AND MaHS = @MaHS)
+        THROW 50054, N'Đơn vị nhận không thuộc hồ sơ này.', 1;
+    IF @MaPHCha IS NOT NULL AND NOT EXISTS (SELECT 1 FROM dbo.PhanHoi WHERE MaPH = @MaPHCha AND MaHS = @MaHS
+                                              AND (MaNN IS NULL OR MaNN = @MaNN))
+        THROW 50056, N'Phản hồi được trả lời không thuộc luồng trao đổi này.', 1;
+    SET @Tom = LEFT(N'Phản hồi mới: ' + @NoiDung, 300);
+    SET @ChiChuaXong = CASE WHEN @MaNN IS NULL THEN 1 ELSE 0 END;
+
     BEGIN TRAN;
     INSERT INTO dbo.PhanHoi (MaHS, MaNN, MaPHCha, MaCB, NoiDung) VALUES (@MaHS, @MaNN, @MaPHCha, @MaCB, @NoiDung);
     SET @MaPH = SCOPE_IDENTITY();
     INSERT INTO dbo.LichSuHoSo (MaHS, MaNN, MaCB, HanhDong) VALUES (@MaHS, @MaNN, @MaCB, 'PHAN_HOI');
-    -- Báo cho phía bên kia: đơn vị nhận viết thì báo người lập; người lập viết thì báo người xử lý của đơn vị đó
-    SET @NguoiNhanTB = CASE WHEN @MaCB <> @NguoiTao THEN @NguoiTao
-                            ELSE (SELECT MaCBXuLy FROM dbo.NguoiNhanHoSo WHERE MaNN = @MaNN) END;
-    IF @NguoiNhanTB IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM dbo.ThongBao WHERE MaCBNhan = @NguoiNhanTB AND Loai = 'PHAN_HOI' AND MaHS = @MaHS AND NgayNhac = CAST(SYSDATETIME() AS DATE))
-        INSERT INTO dbo.ThongBao (MaCBNhan, Loai, MaHS, NoiDung) VALUES (@NguoiNhanTB, 'PHAN_HOI', @MaHS, LEFT(N'Phản hồi mới: ' + @NoiDung, 300));
+    IF @MaDV <> @MaDVTao
+    BEGIN
+        INSERT INTO dbo.ThongBao (MaCBNhan, Loai, MaHS, NoiDung, ChongTrung)
+        SELECT cb.MaCB, 'PHAN_HOI', @MaHS, @Tom, 0
+        FROM dbo.CanBo cb
+        WHERE cb.MaCB = @NguoiTao AND cb.ConHoatDong = 1 AND cb.MaCB <> @MaCB
+          AND EXISTS (SELECT 1 FROM dbo.LoaiThongBao WHERE MaLoai = 'PHAN_HOI' AND ConDung = 1);
+    END
+    ELSE
+        EXEC dbo.sp_ThongBaoDonViNhan @MaHS = @MaHS, @Loai = 'PHAN_HOI', @NoiDung = @Tom, @MaNN = @MaNN,
+                                      @ChiChuaXong = @ChiChuaXong, @BoQua = @MaCB;
     COMMIT;
     SELECT @MaPH AS MaPH;
 END;
 GO
 
--- 4.9 Chuyển xử lý cho cấp dưới (chức năng 4.6; QT10): tạo hồ sơ dự thảo mới, sao chép tệp đính kèm
+-- 4.9 Chuyển xử lý cho cấp dưới (chức năng 4.6; QT10): tạo hồ sơ dự thảo mới, sao chép tệp đính kèm.
+--     Mỗi lượt nhận chỉ có một hồ sơ chuyển (kiểm tra trong giao dịch có khóa; chỉ mục UX_HS_MaNNGoc là lớp thứ hai).
 CREATE OR ALTER PROCEDURE dbo.sp_ChuyenXuLy
     @MaNN INT, @MaCB VARCHAR(10), @MaHSMoi INT OUTPUT
 AS
 BEGIN
     SET NOCOUNT ON; SET XACT_ABORT ON;
-    DECLARE @MaHS INT, @MaDVNhan VARCHAR(10), @NhiemVu NVARCHAR(10), @MaTT VARCHAR(10), @Han DATE;
-    SELECT @MaHS = MaHS, @MaDVNhan = MaDVNhan, @NhiemVu = NhiemVu, @MaTT = MaTT, @Han = HanXuLy
-    FROM dbo.NguoiNhanHoSo WHERE MaNN = @MaNN;
+    DECLARE @MaHS INT, @MaDVNhan VARCHAR(10), @NhiemVu NVARCHAR(10), @MaTT VARCHAR(10), @Han DATE, @MaTTHS VARCHAR(8),
+            @Da INT, @Msg NVARCHAR(300);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '4.6';
+    SELECT @MaHS = nn.MaHS, @MaDVNhan = nn.MaDVNhan, @NhiemVu = nn.NhiemVu, @MaTT = nn.MaTT, @Han = nn.HanXuLy, @MaTTHS = hs.MaTT
+    FROM dbo.NguoiNhanHoSo nn JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS WHERE nn.MaNN = @MaNN;
     IF @MaHS IS NULL THROW 50060, N'Không tìm thấy hồ sơ đến.', 1;
+    IF @MaTTHS <> 'DAGUI' THROW 50064, N'Hồ sơ đã kết thúc hoặc đã hủy, không chuyển xử lý được.', 1;
     IF @NhiemVu = N'Để biết' OR @MaTT IN ('DAXL', 'DACHUYEN')
         THROW 50061, N'Chỉ chuyển được hồ sơ chủ trì hoặc phối hợp đang xử lý.', 1;
     IF NOT EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND MaDV = @MaDVNhan)
         THROW 50062, N'Chỉ cán bộ của đơn vị nhận được chuyển xử lý.', 1;
     BEGIN TRAN;
-    INSERT INTO dbo.HoSoCongViec (MaDVTao, NguoiTao, TenHS, MaKhoi, MaMucDo, NoiDungYeuCau, HanXuLy, MaNNGoc)
-    SELECT @MaDVNhan, @MaCB, LEFT(N'Chuyển: ' + TenHS, 300), MaKhoi, MaMucDo, NoiDungYeuCau, @Han, @MaNN
+    SELECT @Da = MaHS FROM dbo.HoSoCongViec WITH (UPDLOCK, HOLDLOCK) WHERE MaNNGoc = @MaNN AND MaTT <> 'HUY';
+    IF @Da IS NOT NULL
+    BEGIN
+        SET @Msg = N'Lượt nhận này đã có hồ sơ chuyển xử lý (mã ' + CAST(@Da AS NVARCHAR(10)) + N'). Hãy mở hồ sơ đó để sửa và gửi.';
+        THROW 50063, @Msg, 1;
+    END;
+    INSERT INTO dbo.HoSoCongViec (MaDVTao, NguoiTao, TenHS, MaKhoi, MaMucDo, NoiDungYeuCau, HanXuLy, MaNNGoc, TimKiem)
+    SELECT @MaDVNhan, @MaCB, LEFT(N'Chuyển: ' + TenHS, 300), MaKhoi, MaMucDo, NoiDungYeuCau, @Han, @MaNN,
+           dbo.fn_BoDau(LEFT(N'Chuyển: ' + TenHS, 300) + N' ' + ISNULL(NoiDungYeuCau, N''))
     FROM dbo.HoSoCongViec WHERE MaHS = @MaHS;
     SET @MaHSMoi = SCOPE_IDENTITY();
-    INSERT INTO dbo.TepDinhKem (MaHS, TenTep, LoaiTep, DuongDan, KichThuocKB, MaBam, NguoiTaiLen)
-    SELECT @MaHSMoi, TenTep, LoaiTep, DuongDan, KichThuocKB, MaBam, @MaCB
+    INSERT INTO dbo.TepDinhKem (MaHS, TenTep, DuongDan, KichThuocKB, MaBam, NguoiTaiLen)
+    SELECT @MaHSMoi, TenTep, DuongDan, KichThuocKB, MaBam, @MaCB
     FROM dbo.TepDinhKem WHERE MaHS = @MaHS AND MaPH IS NULL;
     INSERT INTO dbo.LichSuHoSo (MaHS, MaCB, HanhDong, GhiChu)
     VALUES (@MaHSMoi, @MaCB, 'TAO', N'Hồ sơ chuyển xử lý từ lượt nhận mã ' + CAST(@MaNN AS NVARCHAR(20)));
     INSERT INTO dbo.LichSuHoSo (MaHS, MaNN, MaCB, HanhDong, GhiChu)
     VALUES (@MaHS, @MaNN, @MaCB, 'CHUYEN', N'Tạo hồ sơ chuyển xử lý mã ' + CAST(@MaHSMoi AS NVARCHAR(20)));
     COMMIT;
-    -- Bước tiếp: thêm đơn vị nhận cấp dưới vào NguoiNhanHoSo rồi gọi sp_GuiHoSo
+    SELECT @MaHSMoi AS MaHSMoi;
+    -- Bước tiếp: sp_LuuDuThao để chọn đơn vị nhận cấp dưới, rồi sp_GuiHoSo
 END;
 GO
 
@@ -1178,6 +1564,9 @@ BEGIN
     SELECT @MaHS = nn.MaHS, @MaDVNhan = nn.MaDVNhan, @NhiemVu = nn.NhiemVu, @MaTT = nn.MaTT, @NguoiTao = hs.NguoiTao
     FROM dbo.NguoiNhanHoSo nn JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS WHERE nn.MaNN = @MaNN;
     IF @MaHS IS NULL THROW 50070, N'Không tìm thấy hồ sơ đến.', 1;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '4.7';
+    IF EXISTS (SELECT 1 FROM dbo.HoSoCongViec WHERE MaHS = @MaHS AND MaTT <> 'DAGUI')
+        THROW 50074, N'Hồ sơ đã kết thúc hoặc đã hủy, không cần báo kết quả.', 1;
     IF @NhiemVu = N'Để biết' THROW 50071, N'Hồ sơ để biết không cần báo kết quả.', 1;
     IF @MaTT IN ('DAXL', 'DACHUYEN') THROW 50072, N'Hồ sơ đã báo kết quả hoặc đã chuyển xử lý.', 1;
     IF NOT EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND MaDV = @MaDVNhan)
@@ -1187,40 +1576,48 @@ BEGIN
            NgayXem = ISNULL(NgayXem, SYSDATETIME())
     WHERE MaNN = @MaNN;
     INSERT INTO dbo.LichSuHoSo (MaHS, MaNN, MaCB, HanhDong) VALUES (@MaHS, @MaNN, @MaCB, 'HOAN_THANH');
-    IF NOT EXISTS (SELECT 1 FROM dbo.ThongBao WHERE MaCBNhan = @NguoiTao AND Loai = 'KET_QUA' AND MaHS = @MaHS AND NgayNhac = CAST(SYSDATETIME() AS DATE))
-        INSERT INTO dbo.ThongBao (MaCBNhan, Loai, MaHS, NoiDung)
-        SELECT @NguoiTao, 'KET_QUA', @MaHS, dv.TenDV + N' đã báo kết quả' FROM dbo.DonVi dv WHERE dv.MaDV = @MaDVNhan;
+    -- Mỗi đơn vị báo kết quả là một sự kiện: báo người lập mọi lần (trước đây đơn vị thứ hai trong ngày bị chặn)
+    INSERT INTO dbo.ThongBao (MaCBNhan, Loai, MaHS, NoiDung, ChongTrung)
+    SELECT @NguoiTao, 'KET_QUA', @MaHS, dv.TenDV + N' đã báo kết quả', 0
+    FROM dbo.DonVi dv
+    WHERE dv.MaDV = @MaDVNhan AND EXISTS (SELECT 1 FROM dbo.LoaiThongBao WHERE MaLoai = 'KET_QUA' AND ConDung = 1);
     COMMIT;
 END;
 GO
 
--- 4.11 Điều chỉnh hạn của một đơn vị nhận (chức năng 5.4; QT06, QT09)
+-- 4.11 Điều chỉnh hạn của một đơn vị nhận (chức năng 5.4; QT06, QT09, QT10)
+--      Hồ sơ chuyển xử lý: hạn mới không được muộn hơn hạn của đơn vị cấp trên. Cập nhật hạn chung của hồ sơ.
 CREATE OR ALTER PROCEDURE dbo.sp_DieuChinhHan
     @MaNN INT, @HanMoi DATE, @LyDo NVARCHAR(300), @MaCB VARCHAR(10)
 AS
 BEGIN
     SET NOCOUNT ON; SET XACT_ABORT ON;
-    DECLARE @MaHS INT, @HanCu DATE, @NhiemVu NVARCHAR(10), @MaTT VARCHAR(10), @MaTTHS VARCHAR(10), @NguoiTao VARCHAR(10), @MaDVNhan VARCHAR(10);
+    DECLARE @MaHS INT, @HanCu DATE, @NhiemVu NVARCHAR(10), @MaTT VARCHAR(10), @MaTTHS VARCHAR(10), @NguoiTao VARCHAR(10),
+            @MaNNGoc INT, @HanGoc DATE, @TB NVARCHAR(300);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '5.4';
     SELECT @MaHS = nn.MaHS, @HanCu = nn.HanXuLy, @NhiemVu = nn.NhiemVu, @MaTT = nn.MaTT, @MaTTHS = hs.MaTT,
-           @NguoiTao = hs.NguoiTao, @MaDVNhan = nn.MaDVNhan
+           @NguoiTao = hs.NguoiTao, @MaNNGoc = hs.MaNNGoc
     FROM dbo.NguoiNhanHoSo nn JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS WHERE nn.MaNN = @MaNN;
     IF @MaHS IS NULL THROW 50080, N'Không tìm thấy dòng nhận.', 1;
     IF @NguoiTao <> @MaCB THROW 50081, N'QT12: Chỉ người lập được điều chỉnh hạn.', 1;
     IF @MaTTHS <> 'DAGUI' OR @NhiemVu = N'Để biết' OR @MaTT IN ('DAXL', 'DACHUYEN')
         THROW 50082, N'Chỉ điều chỉnh hạn cho đơn vị chủ trì, phối hợp chưa xử lý xong.', 1;
-    IF @HanMoi < CAST(SYSDATETIME() AS DATE) THROW 50083, N'Hạn mới không được trước hôm nay.', 1;
+    IF @HanMoi IS NULL OR @HanMoi < CAST(SYSDATETIME() AS DATE) THROW 50083, N'Hạn mới không được trước hôm nay.', 1;
     IF NULLIF(LTRIM(@LyDo), N'') IS NULL THROW 50084, N'QT09: Phải nhập lý do điều chỉnh hạn.', 1;
+    IF @HanMoi = @HanCu THROW 50086, N'Hạn mới trùng hạn hiện tại.', 1;
+    IF @MaNNGoc IS NOT NULL
+    BEGIN
+        SELECT @HanGoc = HanXuLy FROM dbo.NguoiNhanHoSo WHERE MaNN = @MaNNGoc;
+        IF @HanMoi > @HanGoc
+            THROW 50085, N'QT10: Hạn giao cho cấp dưới không được muộn hơn hạn mà đơn vị mình phải hoàn thành.', 1;
+    END;
+    SET @TB = LEFT(N'Hạn xử lý đổi thành ' + CONVERT(NVARCHAR(10), @HanMoi, 103) + N'. Lý do: ' + @LyDo, 300);
     BEGIN TRAN;
     UPDATE dbo.NguoiNhanHoSo SET HanXuLy = @HanMoi WHERE MaNN = @MaNN;
+    UPDATE dbo.HoSoCongViec SET HanXuLy = (SELECT MAX(HanXuLy) FROM dbo.NguoiNhanHoSo WHERE MaHS = @MaHS) WHERE MaHS = @MaHS;
     INSERT INTO dbo.LichSuHoSo (MaHS, MaNN, MaCB, HanhDong, TruongThayDoi, GiaTriCu, GiaTriMoi, GhiChu)
     VALUES (@MaHS, @MaNN, @MaCB, 'DIEU_CHINH', 'HanXuLy', CONVERT(NVARCHAR(10), @HanCu, 103), CONVERT(NVARCHAR(10), @HanMoi, 103), @LyDo);
-    INSERT INTO dbo.ThongBao (MaCBNhan, Loai, MaHS, NoiDung)
-    SELECT cb.MaCB, 'DIEU_CHINH', @MaHS, LEFT(N'Hạn xử lý đổi thành ' + CONVERT(NVARCHAR(10), @HanMoi, 103) + N'. Lý do: ' + @LyDo, 300)
-    FROM dbo.CanBo cb
-    WHERE cb.MaDV = @MaDVNhan AND cb.ConHoatDong = 1
-      AND (cb.MaCB = (SELECT MaCBXuLy FROM dbo.NguoiNhanHoSo WHERE MaNN = @MaNN) OR dbo.fn_CoVaiTro(cb.MaCB, 'CHIHUY') = 1)
-      AND NOT EXISTS (SELECT 1 FROM dbo.ThongBao t WHERE t.MaCBNhan = cb.MaCB AND t.Loai = 'DIEU_CHINH' AND t.MaHS = @MaHS
-                      AND t.NgayNhac = CAST(SYSDATETIME() AS DATE));
+    EXEC dbo.sp_ThongBaoDonViNhan @MaHS = @MaHS, @Loai = 'DIEU_CHINH', @NoiDung = @TB, @MaNN = @MaNN, @ChiChuaXong = 0, @BoQua = @MaCB;
     COMMIT;
 END;
 GO
@@ -1235,6 +1632,9 @@ BEGIN
     SELECT @MaHS = nn.MaHS, @MaDVNhan = nn.MaDVNhan, @MaDVTao = hs.MaDVTao, @NguoiTao = hs.NguoiTao, @MaTT = nn.MaTT
     FROM dbo.NguoiNhanHoSo nn JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS WHERE nn.MaNN = @MaNN;
     IF @MaHS IS NULL THROW 50090, N'Không tìm thấy dòng nhận.', 1;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '5.5';
+    IF EXISTS (SELECT 1 FROM dbo.HoSoCongViec WHERE MaHS = @MaHS AND MaTT <> 'DAGUI')
+        THROW 50093, N'Hồ sơ đã kết thúc hoặc đã hủy.', 1;
     IF @MaCB <> @NguoiTao AND NOT (dbo.fn_CoVaiTro(@MaCB, 'CHIHUY') = 1
                                   AND EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND MaDV = @MaDVTao))
         THROW 50091, N'Chỉ người lập hoặc chỉ huy đơn vị lập được đôn đốc.', 1;
@@ -1261,6 +1661,7 @@ BEGIN
     DECLARE @MaTT VARCHAR(10), @NguoiTao VARCHAR(10), @MaDVTao VARCHAR(10), @ConLai INT;
     SELECT @MaTT = MaTT, @NguoiTao = NguoiTao, @MaDVTao = MaDVTao FROM dbo.HoSoCongViec WHERE MaHS = @MaHS;
     IF @MaTT IS NULL THROW 50110, N'Không tìm thấy hồ sơ.', 1;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '5.6';
     IF @MaTT <> 'DAGUI' THROW 50111, N'Chỉ kết thúc được hồ sơ đã gửi và chưa kết thúc.', 1;
     IF @MaCB <> @NguoiTao AND NOT (dbo.fn_CoVaiTro(@MaCB, 'CHIHUY') = 1
                                   AND EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND MaDV = @MaDVTao))
@@ -1276,31 +1677,62 @@ BEGIN
     UPDATE dbo.HoSoCongViec SET MaTT = 'KETTHUC', NgayKetThuc = SYSDATETIME(), LyDo = @LyDo WHERE MaHS = @MaHS;
     INSERT INTO dbo.LichSuHoSo (MaHS, MaCB, HanhDong, GhiChu)
     VALUES (@MaHS, @MaCB, 'KET_THUC', CASE WHEN @ConLai > 0 THEN N'Kết thúc sớm: ' + @LyDo ELSE NULL END);
+    -- Báo các đơn vị chưa xong: không cần xử lý tiếp
+    EXEC dbo.sp_ThongBaoDonViNhan @MaHS = @MaHS, @Loai = 'KET_THUC',
+         @NoiDung = N'Hồ sơ đã được bên gửi kết thúc, đơn vị không cần xử lý tiếp.', @BoQua = @MaCB;
     COMMIT;
 END;
 GO
 
--- 4.14 Kết thúc nhiều hồ sơ (chức năng 5.6): trả về kết quả từng hồ sơ
+-- 4.14 Kết thúc nhiều hồ sơ (chức năng 5.6)
+--      @TatCaHoacKhong = 0: kết thúc được hồ sơ nào hay hồ sơ đó, trả về kết quả từng hồ sơ.
+--      @TatCaHoacKhong = 1: một giao dịch, một hồ sơ lỗi thì không kết thúc hồ sơ nào.
 CREATE OR ALTER PROCEDURE dbo.sp_KetThucNhieuHoSo
-    @DanhSachMaHS NVARCHAR(MAX), @MaCB VARCHAR(10)
+    @DanhSachMaHS NVARCHAR(MAX), @MaCB VARCHAR(10), @TatCaHoacKhong BIT = 0
 AS
 BEGIN
     SET NOCOUNT ON;
     DECLARE @KQ TABLE (MaHS INT, KetQua NVARCHAR(400));
-    DECLARE @Id INT;
+    DECLARE @Id INT, @Msg NVARCHAR(600);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '5.6';
     DECLARE cur CURSOR LOCAL FAST_FORWARD FOR
-        SELECT TRY_CAST(LTRIM(value) AS INT) FROM STRING_SPLIT(@DanhSachMaHS, ',') WHERE TRY_CAST(LTRIM(value) AS INT) IS NOT NULL;
-    OPEN cur; FETCH NEXT FROM cur INTO @Id;
-    WHILE @@FETCH_STATUS = 0
+        SELECT DISTINCT TRY_CAST(LTRIM(value) AS INT) FROM STRING_SPLIT(@DanhSachMaHS, ',') WHERE TRY_CAST(LTRIM(value) AS INT) IS NOT NULL;
+    OPEN cur;
+    IF @TatCaHoacKhong = 1
     BEGIN
+        SET XACT_ABORT ON;
         BEGIN TRY
-            EXEC dbo.sp_KetThucHoSo @MaHS = @Id, @MaCB = @MaCB;
-            INSERT INTO @KQ VALUES (@Id, N'Đã kết thúc');
+            BEGIN TRAN;
+            FETCH NEXT FROM cur INTO @Id;
+            WHILE @@FETCH_STATUS = 0
+            BEGIN
+                EXEC dbo.sp_KetThucHoSo @MaHS = @Id, @MaCB = @MaCB;
+                INSERT INTO @KQ VALUES (@Id, N'Đã kết thúc');
+                FETCH NEXT FROM cur INTO @Id;
+            END;
+            COMMIT;
         END TRY
         BEGIN CATCH
-            INSERT INTO @KQ VALUES (@Id, N'Không kết thúc: ' + ERROR_MESSAGE());
+            IF @@TRANCOUNT > 0 ROLLBACK;
+            SET @Msg = N'Không kết thúc hồ sơ nào. Hồ sơ mã ' + ISNULL(CAST(@Id AS NVARCHAR(10)), N'?') + N' lỗi: ' + ERROR_MESSAGE();
+            THROW 50114, @Msg, 1;
         END CATCH;
+    END
+    ELSE
+    BEGIN
         FETCH NEXT FROM cur INTO @Id;
+        WHILE @@FETCH_STATUS = 0
+        BEGIN
+            BEGIN TRY
+                EXEC dbo.sp_KetThucHoSo @MaHS = @Id, @MaCB = @MaCB;
+                INSERT INTO @KQ VALUES (@Id, N'Đã kết thúc');
+            END TRY
+            BEGIN CATCH
+                IF @@TRANCOUNT > 0 ROLLBACK;
+                INSERT INTO @KQ VALUES (@Id, N'Không kết thúc: ' + ERROR_MESSAGE());
+            END CATCH;
+            FETCH NEXT FROM cur INTO @Id;
+        END;
     END;
     CLOSE cur; DEALLOCATE cur;
     SELECT * FROM @KQ;
@@ -1316,6 +1748,7 @@ BEGIN
     DECLARE @MaTT VARCHAR(10), @NguoiTao VARCHAR(10), @MaDVTao VARCHAR(10);
     SELECT @MaTT = MaTT, @NguoiTao = NguoiTao, @MaDVTao = MaDVTao FROM dbo.HoSoCongViec WHERE MaHS = @MaHS;
     IF @MaTT IS NULL THROW 50120, N'Không tìm thấy hồ sơ.', 1;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '5.7';
     IF @MaTT = 'DUTHAO' THROW 50121, N'Dự thảo chưa gửi thì xóa trực tiếp, không cần hủy.', 1;
     IF @MaTT <> 'DAGUI' THROW 50122, N'Hồ sơ đã kết thúc hoặc đã hủy.', 1;
     IF @MaCB <> @NguoiTao AND NOT (dbo.fn_CoVaiTro(@MaCB, 'CHIHUY') = 1
@@ -1325,20 +1758,26 @@ BEGIN
     BEGIN TRAN;
     UPDATE dbo.HoSoCongViec SET MaTT = 'HUY', NgayKetThuc = SYSDATETIME(), LyDo = @LyDo WHERE MaHS = @MaHS;
     INSERT INTO dbo.LichSuHoSo (MaHS, MaCB, HanhDong, GhiChu) VALUES (@MaHS, @MaCB, 'HUY', @LyDo);
+    -- Báo các đơn vị nhận chưa xong; hồ sơ vẫn hiện trong hộp đến với tình trạng "Đã hủy"
+    DECLARE @TB NVARCHAR(300) = LEFT(N'Hồ sơ đã bị hủy. Lý do: ' + @LyDo, 300);
+    EXEC dbo.sp_ThongBaoDonViNhan @MaHS = @MaHS, @Loai = 'HUY', @NoiDung = @TB, @BoQua = @MaCB;
     COMMIT;
 END;
 GO
 
 -- 4.16 Kiểm tra hồ sơ trùng trước khi gửi (chức năng 3.8; QT14): cùng đơn vị, 30 ngày,
---      trùng mã băm tệp hoặc tên hồ sơ giống nhau.
+--      trùng mã băm tệp hoặc tên hồ sơ giống nhau. Chỉ đơn vị lập được kiểm tra.
 CREATE OR ALTER PROCEDURE dbo.sp_KiemTraTrung
-    @MaHS INT
+    @MaHS INT, @MaCB VARCHAR(10)
 AS
 BEGIN
     SET NOCOUNT ON;
     DECLARE @MaDV VARCHAR(10), @Ten NVARCHAR(300),
             @SoNgay INT = ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'KIEM_TRA_TRUNG_NGAY'), 30);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '3.8';
     SELECT @MaDV = MaDVTao, @Ten = TenHS FROM dbo.HoSoCongViec WHERE MaHS = @MaHS;
+    IF @MaDV IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCB AND MaDV = @MaDV)
+        THROW 50170, N'Chỉ đơn vị lập được kiểm tra trùng hồ sơ này.', 1;
     SELECT DISTINCT h.MaHS, h.KyHieuHS, h.TenHS, h.NgayGui,
            CASE WHEN EXISTS (SELECT 1 FROM dbo.TepDinhKem a JOIN dbo.TepDinhKem b ON a.MaBam = b.MaBam
                              WHERE a.MaHS = @MaHS AND b.MaHS = h.MaHS) THEN N'Trùng tệp đính kèm'
@@ -1360,6 +1799,7 @@ BEGIN
     DECLARE @HomNay DATE = CAST(SYSDATETIME() AS DATE),
             @Nhac INT = ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'NHAC_TRUOC_HAN_NGAY'), 2),
             @PhutHoaToc INT = ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'HOA_TOC_NHAC_PHUT'), 60);
+    DECLARE @MocNhac DATE = dbo.fn_CongNgayLamViec(@HomNay, @Nhac);     -- "sắp đến hạn" tính theo ngày làm việc
     DECLARE @Moi TABLE (MaCBNhan VARCHAR(10), Loai VARCHAR(12), MaHS INT, NoiDung NVARCHAR(300));
 
     -- Sắp đến hạn / quá hạn: báo người xử lý; nếu chưa giao thì báo chỉ huy đơn vị nhận
@@ -1371,7 +1811,7 @@ BEGIN
     JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS AND hs.MaTT = 'DAGUI'
     JOIN dbo.CanBo cb ON cb.ConHoatDong = 1
          AND (cb.MaCB = nn.MaCBXuLy OR (nn.MaCBXuLy IS NULL AND cb.MaDV = nn.MaDVNhan AND dbo.fn_CoVaiTro(cb.MaCB, 'CHIHUY') = 1))
-    WHERE nn.MaTT IN ('CHUAXEM', 'DAXEM', 'DANGXL') AND nn.HanXuLy <= DATEADD(DAY, @Nhac, @HomNay);
+    WHERE nn.MaTT IN ('CHUAXEM', 'DAXEM', 'DANGXL') AND nn.HanXuLy <= @MocNhac;
 
     -- Quá hạn: báo thêm người lập hồ sơ
     INSERT INTO @Moi
@@ -1388,106 +1828,743 @@ BEGIN
     WHERE nn.MaCBXuLy IS NULL AND nn.NhiemVu <> N'Để biết' AND nn.MaTT IN ('CHUAXEM', 'DAXEM')
       AND hs.NgayGui <= DATEADD(MINUTE, -@PhutHoaToc, SYSDATETIME());
 
-    -- Ghi, bỏ qua thông báo đã có trong ngày (UQ_TB_ChongTrung là lớp bảo vệ thứ hai)
+    -- Ghi, bỏ qua thông báo đã có trong ngày (chỉ mục UX_TB_ChongTrung là lớp bảo vệ thứ hai)
     INSERT INTO dbo.ThongBao (MaCBNhan, Loai, MaHS, NoiDung, NgayNhac)
     SELECT m.MaCBNhan, m.Loai, m.MaHS, MIN(m.NoiDung), @HomNay
     FROM @Moi m
     JOIN dbo.LoaiThongBao l ON l.MaLoai = m.Loai AND l.ConDung = 1          -- loại đã tắt trong danh mục thì không sinh
     WHERE NOT EXISTS (SELECT 1 FROM dbo.ThongBao t WHERE t.MaCBNhan = m.MaCBNhan AND t.Loai = m.Loai
-                      AND t.MaHS = m.MaHS AND t.NgayNhac = @HomNay)
+                      AND t.MaHS = m.MaHS AND t.NgayNhac = @HomNay AND t.ChongTrung = 1)
     GROUP BY m.MaCBNhan, m.Loai, m.MaHS;
     SELECT @@ROWCOUNT AS SoThongBaoMoi;
 END;
 GO
 
-/* ============================ 6. NHẬT KÝ HOẠT ĐỘNG (CLIENT GHI) ============================
-   Nguyên tắc:
-   - CSDL KHÔNG tự ghi nhật ký (không trigger, không lệnh ghi cứng trong thủ tục nghiệp vụ).
-     Ứng dụng (client) quyết định ghi gì và gửi lên qua sp_GhiNhatKyLo (theo lô) hoặc sp_GhiNhatKy (một dòng).
-   - Không fix cứng mã hành động: client gửi MaHD bất kỳ có trong danh mục LoaiHanhDong.
-     Thêm hành động mới = thêm một dòng vào LoaiHanhDong. Tắt ghi một hành động = đặt CoGhi = 0 (không sửa code).
-     Client nên đọc danh mục một lần lúc khởi động: SELECT MaHD FROM LoaiHanhDong WHERE CoGhi = 1;
-   - Hiệu suất: client gom nhiều sự kiện rồi gửi một lần (bảng tham số TVP) => một lượt gọi, một câu INSERT
-     cho cả lô. Bảng nhật ký không có khóa ngoại, chỉ 2 chỉ mục phụ, nén trang.
-   - Chỉ ghi thêm: phân quyền DENY UPDATE, DELETE cho vai trò ứng dụng (xem cuối phần), không dùng trigger.
-   - LichSuHoSo vẫn giữ: đó là dòng thời gian nghiệp vụ của từng hồ sơ (chức năng 7.1), do thủ tục nghiệp vụ ghi.
-     NhatKyHoatDong là nhật ký thao tác người dùng trên phần mềm (chức năng 7.2), do client ghi.
-   ===================================================================================== */
+/* ============================ 5. THỦ TỤC LẬP HỒ SƠ, TỆP, ĐIỀU CHỈNH, TIỆN ÍCH ============================
+   Ứng dụng không được ghi thẳng vào bảng: mọi thay đổi đi qua các thủ tục dưới đây (và phần 4). */
 
--- 6.1 Ghi nhật ký theo lô (cách chính, client gọi định kỳ vài giây một lần hoặc khi đủ số dòng, khi đăng xuất)
---     - Dòng có MaHD không có trong danh mục hoặc đang tắt (CoGhi = 0) bị bỏ qua, không làm hỏng cả lô.
---     - Thời gian lấy từ client (lúc sự kiện xảy ra, vì client gom lô); nếu trống, ở tương lai hoặc lệch
---       quá 1 ngày thì dùng giờ máy chủ.
---     - Địa chỉ IP: client gửi; nếu trống lấy địa chỉ kết nối tới máy chủ.
+-- 5.1 Lập mới hoặc sửa dự thảo (chức năng 3.1, 3.4, 3.5, 3.7) trong một giao dịch, tự ghi lịch sử.
+--     @MaHS rỗng: lập mới (trả về MaHS); có giá trị: sửa dự thảo của chính mình.
+--     @NguoiNhan: toàn bộ danh sách đơn vị nhận mong muốn (thủ tục tự thêm, sửa, bớt cho khớp).
+--     Hạn để trống thì tính theo số ngày của mức độ xử lý, tính bằng NGÀY LÀM VIỆC.
+CREATE OR ALTER PROCEDURE dbo.sp_LuuDuThao
+    @MaCB VARCHAR(10), @TenHS NVARCHAR(300), @MaKhoi VARCHAR(8), @MaMucDo TINYINT,
+    @NguoiNhan dbo.KieuNguoiNhan READONLY, @NoiDungYeuCau NVARCHAR(2000) = NULL, @HanXuLy DATE = NULL,
+    @MaHS INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @MaDV VARCHAR(10), @HomNay DATE = CAST(SYSDATETIME() AS DATE), @SoNgay TINYINT, @CoMucDo BIT = 0,
+            @HanMacDinh DATE, @MaTT VARCHAR(8), @NguoiTao VARCHAR(10), @MaNNGoc INT, @HanGoc DATE,
+            @Moi BIT = CASE WHEN @MaHS IS NULL THEN 1 ELSE 0 END, @CN VARCHAR(10) = '3.1,3.7', @GhiChu NVARCHAR(300);
+    IF @Moi = 0
+    BEGIN
+        SELECT @MaTT = MaTT, @NguoiTao = NguoiTao, @MaNNGoc = MaNNGoc FROM dbo.HoSoCongViec WHERE MaHS = @MaHS;
+        IF @MaTT IS NULL THROW 50200, N'Không tìm thấy hồ sơ.', 1;
+        IF @MaNNGoc IS NOT NULL SET @CN = '4.6';             -- dự thảo chuyển xử lý cấp dưới
+    END;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, @CN;
+    IF @Moi = 0 AND @MaTT <> 'DUTHAO' THROW 50201, N'QT06: Chỉ sửa được hồ sơ đang là dự thảo.', 1;
+    IF @Moi = 0 AND @NguoiTao <> @MaCB THROW 50202, N'Chỉ người lập được sửa dự thảo.', 1;
+
+    SELECT @MaDV = MaDV FROM dbo.CanBo WHERE MaCB = @MaCB;
+    SET @TenHS = NULLIF(LTRIM(RTRIM(@TenHS)), N'');
+    IF @TenHS IS NULL THROW 50203, N'Phải nhập tên hồ sơ.', 1;
+    IF NOT EXISTS (SELECT 1 FROM dbo.KhoiCongTac WHERE MaKhoi = @MaKhoi) THROW 50204, N'Khối công tác không hợp lệ.', 1;
+    SELECT @CoMucDo = 1, @SoNgay = SoNgayXuLy FROM dbo.MucDoXuLy WHERE MaMucDo = @MaMucDo;
+    IF @CoMucDo = 0 THROW 50205, N'Mức độ xử lý không hợp lệ.', 1;
+    IF @HanXuLy < @HomNay THROW 50206, N'QT08: Hạn xử lý không được trước hôm nay.', 1;
+    SET @HanMacDinh = ISNULL(@HanXuLy, dbo.fn_CongNgayLamViec(@HomNay, @SoNgay));
+
+    IF EXISTS (SELECT 1 FROM @NguoiNhan n LEFT JOIN dbo.DonVi d ON d.MaDV = n.MaDVNhan AND d.ConHoatDong = 1 WHERE d.MaDV IS NULL)
+        THROW 50207, N'Có đơn vị nhận không tồn tại hoặc đã ngừng hoạt động.', 1;
+    IF EXISTS (SELECT 1 FROM @NguoiNhan WHERE MaDVNhan = @MaDV)
+        THROW 50208, N'Không gửi hồ sơ cho chính đơn vị mình.', 1;
+    IF EXISTS (SELECT 1 FROM @NguoiNhan n LEFT JOIN dbo.LoaiNhiemVu l ON l.NhiemVu = n.NhiemVu WHERE l.NhiemVu IS NULL)
+        THROW 50209, N'Nhiệm vụ của đơn vị nhận không hợp lệ.', 1;
+    IF EXISTS (SELECT 1 FROM @NguoiNhan WHERE HanXuLy < @HomNay)
+        THROW 50210, N'QT08: Hạn của đơn vị nhận không được trước hôm nay.', 1;
+
+    DECLARE @DS TABLE (MaDVNhan VARCHAR(10) PRIMARY KEY, NhiemVu NVARCHAR(10), HanXuLy DATE, MaNhomChon INT, CoHan BIT);
+    INSERT INTO @DS (MaDVNhan, NhiemVu, HanXuLy, MaNhomChon, CoHan)
+    SELECT n.MaDVNhan, n.NhiemVu, CASE WHEN l.CoHan = 0 THEN NULL ELSE ISNULL(n.HanXuLy, @HanMacDinh) END, n.MaNhomChon, l.CoHan
+    FROM @NguoiNhan n JOIN dbo.LoaiNhiemVu l ON l.NhiemVu = n.NhiemVu;
+    IF EXISTS (SELECT 1 FROM @DS WHERE CoHan = 1 AND HanXuLy IS NULL)
+        THROW 50211, N'Đơn vị chủ trì, phối hợp phải có hạn xử lý (mức độ này không có số ngày mặc định).', 1;
+    IF @MaNNGoc IS NOT NULL
+    BEGIN
+        SELECT @HanGoc = HanXuLy FROM dbo.NguoiNhanHoSo WHERE MaNN = @MaNNGoc;
+        IF EXISTS (SELECT 1 FROM @DS WHERE HanXuLy > @HanGoc)
+            THROW 50212, N'QT10: Hạn giao cho cấp dưới không được muộn hơn hạn mà đơn vị mình phải hoàn thành.', 1;
+    END;
+    IF @HanXuLy IS NULL SELECT @HanXuLy = MAX(HanXuLy) FROM @DS;
+    SET @GhiChu = LEFT(N'Người nhận: ' + ISNULL((SELECT STRING_AGG(CAST(MaDVNhan + ' (' AS NVARCHAR(20)) + NhiemVu + N')', N', ') FROM @DS), N'chưa chọn'), 300);
+
+    BEGIN TRAN;
+    IF @Moi = 1
+    BEGIN
+        INSERT INTO dbo.HoSoCongViec (MaDVTao, NguoiTao, TenHS, MaKhoi, MaMucDo, NoiDungYeuCau, HanXuLy, TimKiem)
+        VALUES (@MaDV, @MaCB, @TenHS, @MaKhoi, @MaMucDo, @NoiDungYeuCau, @HanXuLy,
+                dbo.fn_BoDau(@TenHS + N' ' + ISNULL(@NoiDungYeuCau, N'')));
+        SET @MaHS = SCOPE_IDENTITY();
+    END
+    ELSE
+        UPDATE dbo.HoSoCongViec
+        SET TenHS = @TenHS, MaKhoi = @MaKhoi, MaMucDo = @MaMucDo, NoiDungYeuCau = @NoiDungYeuCau, HanXuLy = @HanXuLy,
+            TimKiem = dbo.fn_BoDau(@TenHS + N' ' + ISNULL(@NoiDungYeuCau, N''))
+        WHERE MaHS = @MaHS;
+    DELETE nn FROM dbo.NguoiNhanHoSo nn
+    WHERE nn.MaHS = @MaHS AND NOT EXISTS (SELECT 1 FROM @DS d WHERE d.MaDVNhan = nn.MaDVNhan);
+    UPDATE nn SET NhiemVu = d.NhiemVu, HanXuLy = d.HanXuLy, MaNhomChon = d.MaNhomChon
+    FROM dbo.NguoiNhanHoSo nn JOIN @DS d ON d.MaDVNhan = nn.MaDVNhan
+    WHERE nn.MaHS = @MaHS;
+    INSERT INTO dbo.NguoiNhanHoSo (MaHS, MaDVNhan, NhiemVu, HanXuLy, MaNhomChon)
+    SELECT @MaHS, d.MaDVNhan, d.NhiemVu, d.HanXuLy, d.MaNhomChon
+    FROM @DS d
+    WHERE NOT EXISTS (SELECT 1 FROM dbo.NguoiNhanHoSo nn WHERE nn.MaHS = @MaHS AND nn.MaDVNhan = d.MaDVNhan);
+    INSERT INTO dbo.LichSuHoSo (MaHS, MaCB, HanhDong, GhiChu)
+    VALUES (@MaHS, @MaCB, CASE @Moi WHEN 1 THEN 'TAO' ELSE 'SUA_DUTHAO' END, @GhiChu);
+    COMMIT;
+    SELECT @MaHS AS MaHS;
+END;
+GO
+
+-- 5.2 Lập hồ sơ từ mẫu (chức năng 3.2): tạo dự thảo với tên, khối, mức độ, nội dung khung, đơn vị nhận của mẫu
+CREATE OR ALTER PROCEDURE dbo.sp_LapHoSoTuMau
+    @MaMau INT, @MaCB VARCHAR(10), @MaHS INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @NN dbo.KieuNguoiNhan, @Ten NVARCHAR(300), @Khoi VARCHAR(8), @MucDo TINYINT, @ND NVARCHAR(2000),
+            @SoNgay TINYINT, @Han DATE, @MaDV VARCHAR(10);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '3.2';
+    SELECT @MaDV = MaDV FROM dbo.CanBo WHERE MaCB = @MaCB;
+    SELECT @Ten = TenHSMau, @Khoi = MaKhoi, @MucDo = MaMucDo, @ND = NoiDungKhung, @SoNgay = SoNgayXuLy
+    FROM dbo.MauHoSo WHERE MaMau = @MaMau AND ConDung = 1 AND (DungChung = 1 OR NguoiTao = @MaCB);
+    IF @Ten IS NULL THROW 50214, N'Không tìm thấy mẫu hồ sơ hoặc đồng chí không được dùng mẫu này.', 1;
+    INSERT INTO @NN (MaDVNhan, NhiemVu)
+    SELECT m.MaDV, m.NhiemVu FROM dbo.MauHoSo_NguoiNhan m JOIN dbo.DonVi d ON d.MaDV = m.MaDV AND d.ConHoatDong = 1
+    WHERE m.MaMau = @MaMau AND m.MaDV <> @MaDV;
+    SET @Han = dbo.fn_CongNgayLamViec(CAST(SYSDATETIME() AS DATE), @SoNgay);
+    SET @MaHS = NULL;
+    EXEC dbo.sp_LuuDuThao @MaCB = @MaCB, @TenHS = @Ten, @MaKhoi = @Khoi, @MaMucDo = @MucDo, @NguoiNhan = @NN,
+                          @NoiDungYeuCau = @ND, @HanXuLy = @Han, @MaHS = @MaHS OUTPUT;
+END;
+GO
+
+-- 5.3 Xóa dự thảo chưa gửi (chức năng 3.7). Hồ sơ đã gửi thì dùng sp_HuyHoSo.
+CREATE OR ALTER PROCEDURE dbo.sp_XoaDuThao
+    @MaHS INT, @MaCB VARCHAR(10)
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @Ten NVARCHAR(300), @ND NVARCHAR(1000);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '3.7,4.6';
+    SELECT @Ten = TenHS FROM dbo.HoSoCongViec WHERE MaHS = @MaHS AND MaTT = 'DUTHAO' AND NguoiTao = @MaCB;
+    IF @Ten IS NULL THROW 50213, N'Chỉ người lập được xóa hồ sơ đang là dự thảo.', 1;
+    SET @ND = LEFT(N'Xóa dự thảo: ' + @Ten, 1000);
+    BEGIN TRAN;
+    DELETE FROM dbo.HoSoCongViec WHERE MaHS = @MaHS;     -- người nhận, tệp, lịch sử của dự thảo xóa theo
+    EXEC dbo.sp_NK_Ghi @MaHD = 'XOA', @DoiTuong = 'HoSoCongViec', @MaDoiTuong = @MaHS, @NoiDung = @ND, @MaCB = @MaCB;
+    COMMIT;
+END;
+GO
+
+-- 5.4 Đính kèm tệp (chức năng 3.3; QT06 cho phép đính kèm thêm sau khi gửi) hoặc đính kèm vào phản hồi của mình.
+--     Ứng dụng tải tệp lên kho lưu trữ trước, rồi gọi thủ tục này với đường dẫn, kích thước, mã băm SHA-256.
+--     Định dạng lấy từ đuôi tên tệp (cột LoaiTep tính toán), phải còn được phép và không vượt dung lượng tối đa.
+CREATE OR ALTER PROCEDURE dbo.sp_ThemTep
+    @MaHS INT, @MaCB VARCHAR(10), @TenTep NVARCHAR(255), @DuongDan NVARCHAR(260), @KichThuocKB INT, @MaBam BINARY(32),
+    @MaPH INT = NULL, @MaTep INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @MaTT VARCHAR(8), @NguoiTao VARCHAR(10), @Duoi VARCHAR(5), @ConDung BIT, @ToiDa INT;
+    SELECT @MaTT = MaTT, @NguoiTao = NguoiTao FROM dbo.HoSoCongViec WHERE MaHS = @MaHS;
+    IF @MaTT IS NULL THROW 50190, N'Không tìm thấy hồ sơ.', 1;
+    IF @MaPH IS NULL
+    BEGIN
+        EXEC dbo.sp_KiemTraQuyen @MaCB, '3.3';
+        IF @NguoiTao <> @MaCB OR @MaTT NOT IN ('DUTHAO', 'DAGUI')
+            THROW 50191, N'Chỉ người lập được đính kèm tệp vào hồ sơ dự thảo hoặc đang xử lý.', 1;
+    END
+    ELSE
+    BEGIN
+        EXEC dbo.sp_KiemTraQuyen @MaCB, '4.5,5.3';
+        IF @MaTT <> 'DAGUI' OR NOT EXISTS (SELECT 1 FROM dbo.PhanHoi WHERE MaPH = @MaPH AND MaHS = @MaHS AND MaCB = @MaCB)
+            THROW 50192, N'Chỉ đính kèm được vào phản hồi do chính đồng chí viết, trên hồ sơ đang xử lý.', 1;
+    END;
+    SET @TenTep = NULLIF(LTRIM(RTRIM(@TenTep)), N'');
+    SET @Duoi = CAST(LOWER(CASE WHEN CHARINDEX(N'.', @TenTep) > 0 THEN RIGHT(@TenTep, CHARINDEX(N'.', REVERSE(@TenTep)) - 1) ELSE N'' END) AS VARCHAR(5));
+    SELECT @ConDung = ConDung, @ToiDa = DungLuongToiDaKB FROM dbo.DinhDangTep WHERE MaDinhDang = @Duoi;
+    IF @TenTep IS NULL OR ISNULL(@ConDung, 0) = 0
+        THROW 51010, N'Định dạng tệp không có trong danh mục hoặc đã được quản trị ngừng cho phép đính kèm.', 1;
+    IF ISNULL(@KichThuocKB, 0) <= 0 OR @KichThuocKB > @ToiDa
+        THROW 51011, N'Tệp vượt dung lượng tối đa cho phép của định dạng này.', 1;
+    IF NULLIF(LTRIM(@DuongDan), N'') IS NULL OR @MaBam IS NULL
+        THROW 51012, N'Thiếu đường dẫn hoặc mã băm của tệp.', 1;
+    BEGIN TRAN;
+    INSERT INTO dbo.TepDinhKem (MaHS, MaPH, TenTep, DuongDan, KichThuocKB, MaBam, NguoiTaiLen)
+    VALUES (@MaHS, @MaPH, @TenTep, @DuongDan, @KichThuocKB, @MaBam, @MaCB);
+    SET @MaTep = SCOPE_IDENTITY();
+    INSERT INTO dbo.LichSuHoSo (MaHS, MaCB, HanhDong, GhiChu) VALUES (@MaHS, @MaCB, 'DINH_KEM', LEFT(@TenTep, 300));
+    COMMIT;
+    SELECT @MaTep AS MaTep;
+END;
+GO
+
+-- 5.5 Xóa tệp: chỉ tệp của hồ sơ dự thảo do mình lập (hồ sơ đã gửi giữ nguyên tệp)
+CREATE OR ALTER PROCEDURE dbo.sp_XoaTep
+    @MaTep INT, @MaCB VARCHAR(10)
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @MaHS INT, @Ten NVARCHAR(255);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '3.3';
+    SELECT @MaHS = t.MaHS, @Ten = t.TenTep
+    FROM dbo.TepDinhKem t JOIN dbo.HoSoCongViec hs ON hs.MaHS = t.MaHS
+    WHERE t.MaTep = @MaTep AND t.MaPH IS NULL AND hs.MaTT = 'DUTHAO' AND hs.NguoiTao = @MaCB;
+    IF @MaHS IS NULL THROW 50193, N'Chỉ xóa được tệp của hồ sơ dự thảo do đồng chí lập.', 1;
+    BEGIN TRAN;
+    DELETE FROM dbo.TepDinhKem WHERE MaTep = @MaTep;
+    INSERT INTO dbo.LichSuHoSo (MaHS, MaCB, HanhDong, GhiChu) VALUES (@MaHS, @MaCB, 'XOA_TEP', LEFT(@Ten, 300));
+    COMMIT;
+END;
+GO
+
+-- 5.6 Lấy đường dẫn để tải tệp: kiểm tra quyền xem và ghi nhật ký ở máy chủ.
+--     Các thủ tục xem hồ sơ không trả đường dẫn, nên muốn mở tệp phải đi qua thủ tục này.
+CREATE OR ALTER PROCEDURE dbo.sp_LayTep
+    @MaTep INT, @MaCB VARCHAR(10)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @MaHS INT, @MaNNPH INT, @MaDV VARCHAR(10), @MaDVTao VARCHAR(10), @Ten NVARCHAR(255);
+    EXEC dbo.sp_KiemTraNguoiGoi @MaCB;
+    SELECT @MaHS = t.MaHS, @MaNNPH = ph.MaNN, @Ten = t.TenTep, @MaDVTao = hs.MaDVTao
+    FROM dbo.TepDinhKem t JOIN dbo.HoSoCongViec hs ON hs.MaHS = t.MaHS
+    LEFT JOIN dbo.PhanHoi ph ON ph.MaPH = t.MaPH
+    WHERE t.MaTep = @MaTep;
+    SELECT @MaDV = MaDV FROM dbo.CanBo WHERE MaCB = @MaCB;
+    IF @MaHS IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.fn_HoSoDuocXem(@MaCB) WHERE MaHS = @MaHS)
+       OR (@MaNNPH IS NOT NULL AND @MaDV <> @MaDVTao AND dbo.fn_CoVaiTro(@MaCB, 'QUANTRI') = 0
+           AND NOT EXISTS (SELECT 1 FROM dbo.NguoiNhanHoSo WHERE MaNN = @MaNNPH AND MaDVNhan = @MaDV))
+        THROW 50181, N'Không tìm thấy tệp hoặc đồng chí không có quyền tải tệp này.', 1;
+    EXEC dbo.sp_NK_Ghi @MaHD = 'TAI_TEP', @DoiTuong = 'TepDinhKem', @MaDoiTuong = @MaTep, @NoiDung = @Ten, @MaCB = @MaCB;
+    SELECT MaTep, TenTep, LoaiTep, DuongDan, KichThuocKB, MaBam FROM dbo.TepDinhKem WHERE MaTep = @MaTep;
+END;
+GO
+
+-- 5.7 Xem chi tiết hồ sơ cho bên gửi và mọi người có quyền xem (chức năng 4.2, 5.2).
+--     Bên gửi thấy tất cả đơn vị nhận; đơn vị nhận chỉ thấy phần việc và luồng trao đổi của mình.
+CREATE OR ALTER PROCEDURE dbo.sp_XemChiTietHoSo
+    @MaHS INT, @MaCB VARCHAR(10)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @MaDV VARCHAR(10), @MaDVTao VARCHAR(10), @BenGui BIT, @MocNhac DATE;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '4.2,5.2,6.1';
+    IF NOT EXISTS (SELECT 1 FROM dbo.fn_HoSoDuocXem(@MaCB) WHERE MaHS = @MaHS)
+        THROW 50180, N'QT12: Đồng chí không có quyền xem hồ sơ này.', 1;
+    SELECT @MaDV = MaDV FROM dbo.CanBo WHERE MaCB = @MaCB;
+    SELECT @MaDVTao = MaDVTao FROM dbo.HoSoCongViec WHERE MaHS = @MaHS;
+    SET @BenGui = CASE WHEN @MaDV = @MaDVTao OR dbo.fn_CoVaiTro(@MaCB, 'QUANTRI') = 1 THEN 1 ELSE 0 END;
+    SET @MocNhac = dbo.fn_CongNgayLamViec(CAST(SYSDATETIME() AS DATE),
+                   ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'NHAC_TRUOC_HAN_NGAY'), 2));
+    DECLARE @CuaToi TABLE (MaNN INT PRIMARY KEY);
+    INSERT INTO @CuaToi SELECT MaNN FROM dbo.NguoiNhanHoSo WHERE MaHS = @MaHS AND MaDVNhan = @MaDV;
+
+    -- 1. Thông tin hồ sơ và tiến độ
+    SELECT hs.MaHS, hs.KyHieuHS, hs.TenHS, hs.NoiDungYeuCau, hs.NgayTao, hs.NgayGui, hs.HanXuLy, hs.MaTT, tt.TenTT AS TrangThai,
+           hs.MaDVTao, dv.TenDV AS DonViLap, hs.NguoiTao, cb.HoTen AS NguoiLap, k.TenKhoi, md.TenMucDo, md.MauHienThi,
+           hs.NgayKetThuc, hs.LyDo, hs.MaNNGoc, td.SoDonViNhan, td.SoCanXuLy, td.SoDaXuLy, td.SoQuaHan, td.SoChuaQuanTriet,
+           td.PhanTramXong, @BenGui AS LaBenGui
+    FROM dbo.HoSoCongViec hs
+    JOIN dbo.TrangThai tt ON tt.MaTT = hs.MaTT
+    JOIN dbo.DonVi dv ON dv.MaDV = hs.MaDVTao
+    JOIN dbo.CanBo cb ON cb.MaCB = hs.NguoiTao
+    JOIN dbo.KhoiCongTac k ON k.MaKhoi = hs.MaKhoi
+    JOIN dbo.MucDoXuLy md ON md.MaMucDo = hs.MaMucDo
+    JOIN dbo.v_TienDoHoSo td ON td.MaHS = hs.MaHS
+    WHERE hs.MaHS = @MaHS;
+    -- 2. Đơn vị nhận
+    SELECT nn.MaNN, nn.MaDVNhan, dv.TenDV AS DonViNhan, nn.NhiemVu, nn.HanXuLy, nn.MaTT, tt.TenTT AS TrangThai,
+           nn.MaCBXuLy, x.HoTen AS NguoiXuLy, nn.NgayXem, nn.NgayGiao, nn.NgayHoanThanh, nn.NgayQuanTriet, nn.KetQua,
+           dbo.fn_TinhTrangHan(hs.MaTT, nn.MaTT, nn.HanXuLy, @MocNhac) AS TinhTrangHan
+    FROM dbo.NguoiNhanHoSo nn
+    JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS
+    JOIN dbo.DonVi dv ON dv.MaDV = nn.MaDVNhan
+    JOIN dbo.TrangThai tt ON tt.MaTT = nn.MaTT
+    LEFT JOIN dbo.CanBo x ON x.MaCB = nn.MaCBXuLy
+    WHERE nn.MaHS = @MaHS AND (@BenGui = 1 OR nn.MaNN IN (SELECT MaNN FROM @CuaToi))
+    ORDER BY dv.ThuTu, dv.TenDV;
+    -- 3. Tệp đính kèm (không trả đường dẫn; tải qua sp_LayTep)
+    SELECT t.MaTep, t.MaPH, t.TenTep, t.LoaiTep, t.KichThuocKB, t.NguoiTaiLen, t.NgayTaiLen
+    FROM dbo.TepDinhKem t LEFT JOIN dbo.PhanHoi ph ON ph.MaPH = t.MaPH
+    WHERE t.MaHS = @MaHS AND (t.MaPH IS NULL OR @BenGui = 1 OR ph.MaNN IS NULL OR ph.MaNN IN (SELECT MaNN FROM @CuaToi))
+    ORDER BY t.NgayTaiLen;
+    -- 4. Phản hồi
+    SELECT ph.MaPH, ph.MaPHCha, ph.MaNN, ph.MaCB, cb.HoTen, ph.NoiDung, ph.ThoiGian
+    FROM dbo.PhanHoi ph JOIN dbo.CanBo cb ON cb.MaCB = ph.MaCB
+    WHERE ph.MaHS = @MaHS AND (@BenGui = 1 OR ph.MaNN IS NULL OR ph.MaNN IN (SELECT MaNN FROM @CuaToi))
+    ORDER BY ph.ThoiGian;
+    EXEC dbo.sp_NK_Ghi @MaHD = 'XEM', @DoiTuong = 'HoSoCongViec', @MaDoiTuong = @MaHS, @MaCB = @MaCB;
+END;
+GO
+
+-- 5.8 Điều chỉnh mức độ xử lý của hồ sơ đã gửi (chức năng 5.4; QT09): ghi lịch sử, báo các đơn vị chưa xong
+CREATE OR ALTER PROCEDURE dbo.sp_DieuChinhMucDo
+    @MaHS INT, @MaMucDoMoi TINYINT, @LyDo NVARCHAR(300), @MaCB VARCHAR(10)
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @MaTT VARCHAR(8), @NguoiTao VARCHAR(10), @Cu TINYINT, @TenCu NVARCHAR(20), @TenMoi NVARCHAR(20),
+            @YeuCau BIT, @TB NVARCHAR(300);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '5.4';
+    SELECT @MaTT = hs.MaTT, @NguoiTao = hs.NguoiTao, @Cu = hs.MaMucDo, @TenCu = md.TenMucDo
+    FROM dbo.HoSoCongViec hs JOIN dbo.MucDoXuLy md ON md.MaMucDo = hs.MaMucDo WHERE hs.MaHS = @MaHS;
+    IF @MaTT IS NULL THROW 50220, N'Không tìm thấy hồ sơ.', 1;
+    IF @NguoiTao <> @MaCB THROW 50221, N'QT12: Chỉ người lập được điều chỉnh mức độ.', 1;
+    IF @MaTT <> 'DAGUI' THROW 50222, N'Chỉ điều chỉnh hồ sơ đang xử lý.', 1;
+    IF NULLIF(LTRIM(@LyDo), N'') IS NULL THROW 50223, N'QT09: Phải nhập lý do điều chỉnh.', 1;
+    SELECT @TenMoi = TenMucDo, @YeuCau = YeuCauXuLy FROM dbo.MucDoXuLy WHERE MaMucDo = @MaMucDoMoi;
+    IF @TenMoi IS NULL THROW 50224, N'Mức độ xử lý không hợp lệ.', 1;
+    IF @MaMucDoMoi = @Cu THROW 50225, N'Mức độ mới trùng mức độ hiện tại.', 1;
+    IF @YeuCau = 0 AND EXISTS (SELECT 1 FROM dbo.NguoiNhanHoSo WHERE MaHS = @MaHS AND NhiemVu <> N'Để biết'
+                                 AND MaTT IN ('CHUAXEM', 'DAXEM', 'DANGXL'))
+        THROW 50226, N'Mức độ này không yêu cầu xử lý; hãy đổi nhiệm vụ các đơn vị chủ trì, phối hợp chưa xong trước.', 1;
+    SET @TB = LEFT(N'Mức độ xử lý đổi từ ' + @TenCu + N' thành ' + @TenMoi + N'. Lý do: ' + @LyDo, 300);
+    BEGIN TRAN;
+    UPDATE dbo.HoSoCongViec SET MaMucDo = @MaMucDoMoi WHERE MaHS = @MaHS;
+    INSERT INTO dbo.LichSuHoSo (MaHS, MaCB, HanhDong, TruongThayDoi, GiaTriCu, GiaTriMoi, GhiChu)
+    VALUES (@MaHS, @MaCB, 'DIEU_CHINH', 'MaMucDo', @TenCu, @TenMoi, @LyDo);
+    EXEC dbo.sp_ThongBaoDonViNhan @MaHS = @MaHS, @Loai = 'DIEU_CHINH', @NoiDung = @TB, @BoQua = @MaCB;
+    COMMIT;
+END;
+GO
+
+-- 5.9 Điều chỉnh nhiệm vụ của một đơn vị nhận (chức năng 5.4; QT09, QT10)
+--     Đổi sang Để biết: bỏ hạn, bỏ người xử lý. Đổi từ Để biết sang Chủ trì/Phối hợp: phải có hạn, bỏ xác nhận quán triệt.
+CREATE OR ALTER PROCEDURE dbo.sp_DieuChinhNhiemVu
+    @MaNN INT, @NhiemVuMoi NVARCHAR(10), @LyDo NVARCHAR(300), @MaCB VARCHAR(10), @HanMoi DATE = NULL
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @MaHS INT, @MaTTHS VARCHAR(8), @NguoiTao VARCHAR(10), @Cu NVARCHAR(10), @MaTT VARCHAR(8), @HanCu DATE,
+            @CoHanMoi BIT, @MaNNGoc INT, @HanGoc DATE, @TB NVARCHAR(300), @GiaTriMoi NVARCHAR(300);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '5.4';
+    SELECT @MaHS = nn.MaHS, @MaTTHS = hs.MaTT, @NguoiTao = hs.NguoiTao, @Cu = nn.NhiemVu, @MaTT = nn.MaTT,
+           @HanCu = nn.HanXuLy, @MaNNGoc = hs.MaNNGoc
+    FROM dbo.NguoiNhanHoSo nn JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS WHERE nn.MaNN = @MaNN;
+    IF @MaHS IS NULL THROW 50230, N'Không tìm thấy dòng nhận.', 1;
+    IF @NguoiTao <> @MaCB THROW 50231, N'QT12: Chỉ người lập được điều chỉnh nhiệm vụ.', 1;
+    IF @MaTTHS <> 'DAGUI' OR @MaTT IN ('DAXL', 'DACHUYEN')
+        THROW 50232, N'Chỉ điều chỉnh đơn vị chưa xử lý xong trên hồ sơ đang xử lý.', 1;
+    IF NULLIF(LTRIM(@LyDo), N'') IS NULL THROW 50233, N'QT09: Phải nhập lý do điều chỉnh.', 1;
+    SELECT @CoHanMoi = CoHan FROM dbo.LoaiNhiemVu WHERE NhiemVu = @NhiemVuMoi;
+    IF @CoHanMoi IS NULL THROW 50234, N'Nhiệm vụ không hợp lệ.', 1;
+    IF @NhiemVuMoi = @Cu THROW 50235, N'Nhiệm vụ mới trùng nhiệm vụ hiện tại.', 1;
+    IF @CoHanMoi = 1
+    BEGIN
+        SET @HanMoi = ISNULL(@HanMoi, @HanCu);
+        IF @HanMoi IS NULL THROW 50236, N'Đơn vị chủ trì, phối hợp phải có hạn xử lý.', 1;
+        IF @HanMoi < CAST(SYSDATETIME() AS DATE) THROW 50237, N'Hạn mới không được trước hôm nay.', 1;
+        IF @MaNNGoc IS NOT NULL
+        BEGIN
+            SELECT @HanGoc = HanXuLy FROM dbo.NguoiNhanHoSo WHERE MaNN = @MaNNGoc;
+            IF @HanMoi > @HanGoc
+                THROW 50238, N'QT10: Hạn giao cho cấp dưới không được muộn hơn hạn mà đơn vị mình phải hoàn thành.', 1;
+        END;
+    END
+    ELSE SET @HanMoi = NULL;
+    SET @GiaTriMoi = @NhiemVuMoi + ISNULL(N' (hạn ' + CONVERT(NVARCHAR(10), @HanMoi, 103) + N')', N'');
+    SET @TB = LEFT(N'Nhiệm vụ của đơn vị đổi từ ' + @Cu + N' thành ' + @GiaTriMoi + N'. Lý do: ' + @LyDo, 300);
+    BEGIN TRAN;
+    UPDATE dbo.NguoiNhanHoSo
+    SET NhiemVu        = @NhiemVuMoi,
+        HanXuLy        = @HanMoi,
+        MaTT           = CASE WHEN @CoHanMoi = 0 THEN CASE WHEN NgayXem IS NULL THEN 'CHUAXEM' ELSE 'DAXEM' END
+                              WHEN MaTT = 'DAQT' THEN 'DAXEM' ELSE MaTT END,
+        MaCBXuLy       = CASE WHEN @CoHanMoi = 0 THEN NULL ELSE MaCBXuLy END,
+        NguoiGiao      = CASE WHEN @CoHanMoi = 0 THEN NULL ELSE NguoiGiao END,
+        NgayGiao       = CASE WHEN @CoHanMoi = 0 THEN NULL ELSE NgayGiao END,
+        NguoiQuanTriet = CASE WHEN @CoHanMoi = 1 THEN NULL ELSE NguoiQuanTriet END,
+        NgayQuanTriet  = CASE WHEN @CoHanMoi = 1 THEN NULL ELSE NgayQuanTriet END
+    WHERE MaNN = @MaNN;
+    UPDATE dbo.HoSoCongViec
+    SET HanXuLy = ISNULL((SELECT MAX(HanXuLy) FROM dbo.NguoiNhanHoSo WHERE MaHS = @MaHS), HanXuLy)
+    WHERE MaHS = @MaHS;
+    INSERT INTO dbo.LichSuHoSo (MaHS, MaNN, MaCB, HanhDong, TruongThayDoi, GiaTriCu, GiaTriMoi, GhiChu)
+    VALUES (@MaHS, @MaNN, @MaCB, 'DIEU_CHINH', 'NhiemVu', @Cu, @GiaTriMoi, @LyDo);
+    EXEC dbo.sp_ThongBaoDonViNhan @MaHS = @MaHS, @Loai = 'DIEU_CHINH', @NoiDung = @TB, @MaNN = @MaNN, @ChiChuaXong = 0, @BoQua = @MaCB;
+    COMMIT;
+END;
+GO
+
+-- 5.10 Gắn sao / bỏ sao theo dõi hồ sơ (chức năng 2.5)
+CREATE OR ALTER PROCEDURE dbo.sp_TheoDoiHoSo
+    @MaCB VARCHAR(10), @MaHS INT, @TheoDoi BIT = 1
+AS
+BEGIN
+    SET NOCOUNT ON;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '2.5';
+    IF NOT EXISTS (SELECT 1 FROM dbo.fn_HoSoDuocXem(@MaCB) WHERE MaHS = @MaHS)
+        THROW 50180, N'QT12: Đồng chí không có quyền xem hồ sơ này.', 1;
+    IF @TheoDoi = 1 AND NOT EXISTS (SELECT 1 FROM dbo.HoSoTheoDoi WHERE MaCB = @MaCB AND MaHS = @MaHS)
+        INSERT INTO dbo.HoSoTheoDoi (MaCB, MaHS) VALUES (@MaCB, @MaHS);
+    IF @TheoDoi = 0
+        DELETE FROM dbo.HoSoTheoDoi WHERE MaCB = @MaCB AND MaHS = @MaHS;
+END;
+GO
+
+-- 5.11 Thông báo của tôi (chức năng 2.3) và đánh dấu đã đọc
+CREATE OR ALTER PROCEDURE dbo.sp_ThongBaoCuaToi
+    @MaCB VARCHAR(10), @ChiChuaDoc BIT = 0, @SoDong INT = 50
+AS
+BEGIN
+    SET NOCOUNT ON;
+    EXEC dbo.sp_KiemTraNguoiGoi @MaCB;
+    IF @SoDong IS NULL OR @SoDong NOT BETWEEN 1 AND 500 SET @SoDong = 50;
+    SELECT TOP (@SoDong) tb.MaTB, tb.Loai, l.TenLoai, tb.MaHS, hs.KyHieuHS, hs.TenHS, tb.NoiDung, tb.ThoiGian, tb.NgayDoc
+    FROM dbo.ThongBao tb
+    JOIN dbo.LoaiThongBao l ON l.MaLoai = tb.Loai
+    LEFT JOIN dbo.HoSoCongViec hs ON hs.MaHS = tb.MaHS
+    WHERE tb.MaCBNhan = @MaCB AND (@ChiChuaDoc = 0 OR tb.NgayDoc IS NULL)
+    ORDER BY tb.ThoiGian DESC, tb.MaTB DESC;
+    SELECT COUNT(*) AS SoChuaDoc FROM dbo.ThongBao WHERE MaCBNhan = @MaCB AND NgayDoc IS NULL;
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.sp_DanhDauDaDoc
+    @MaCB VARCHAR(10), @MaTB INT = NULL          -- @MaTB rỗng: đánh dấu tất cả
+AS
+BEGIN
+    SET NOCOUNT ON;
+    EXEC dbo.sp_KiemTraNguoiGoi @MaCB;
+    UPDATE dbo.ThongBao SET NgayDoc = SYSDATETIME()
+    WHERE MaCBNhan = @MaCB AND NgayDoc IS NULL AND (@MaTB IS NULL OR MaTB = @MaTB);
+END;
+GO
+
+-- 5.12 Bộ lọc đã lưu (chức năng 6.2): lưu theo tên (trùng tên thì ghi đè), danh sách, xóa
+CREATE OR ALTER PROCEDURE dbo.sp_LuuBoLoc
+    @MaCB VARCHAR(10), @TenBoLoc NVARCHAR(100), @DieuKien NVARCHAR(1000), @MacDinh BIT = 0
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '6.2';
+    SET @TenBoLoc = NULLIF(LTRIM(RTRIM(@TenBoLoc)), N'');
+    IF @TenBoLoc IS NULL THROW 50250, N'Phải đặt tên bộ lọc.', 1;
+    IF ISJSON(@DieuKien) = 0 THROW 50251, N'Điều kiện lọc phải ở dạng JSON.', 1;
+    BEGIN TRAN;
+    IF @MacDinh = 1 UPDATE dbo.BoLocLuu SET MacDinh = 0 WHERE MaCB = @MaCB AND MacDinh = 1 AND TenBoLoc <> @TenBoLoc;
+    UPDATE dbo.BoLocLuu SET DieuKien = @DieuKien, MacDinh = @MacDinh WHERE MaCB = @MaCB AND TenBoLoc = @TenBoLoc;
+    IF @@ROWCOUNT = 0
+        INSERT INTO dbo.BoLocLuu (MaCB, TenBoLoc, DieuKien, MacDinh) VALUES (@MaCB, @TenBoLoc, @DieuKien, @MacDinh);
+    COMMIT;
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.sp_DanhSachBoLoc
+    @MaCB VARCHAR(10)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    EXEC dbo.sp_KiemTraNguoiGoi @MaCB;
+    SELECT MaBL, TenBoLoc, DieuKien, MacDinh FROM dbo.BoLocLuu WHERE MaCB = @MaCB ORDER BY MacDinh DESC, TenBoLoc;
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.sp_XoaBoLoc
+    @MaCB VARCHAR(10), @MaBL INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    EXEC dbo.sp_KiemTraNguoiGoi @MaCB;
+    DELETE FROM dbo.BoLocLuu WHERE MaBL = @MaBL AND MaCB = @MaCB;
+END;
+GO
+/* ============================ 6. TRA CỨU, THỐNG KÊ ============================
+   Một nguồn số liệu duy nhất: tổng quan (2.1, 2.4), hộp hồ sơ (4.1, 5.1), tìm kiếm (6.1-6.3), xuất, in, báo cáo
+   (6.5-6.7) và thống kê (6.4) đều đọc qua các thủ tục dưới đây, nên số trên màn hình và trong báo cáo luôn khớp. */
+
+-- 6.1 Tìm kiếm, lọc, sắp xếp, phân trang hồ sơ trong phạm vi được xem (QT12)
+--     @Hop: DEN (hồ sơ đến đơn vị tôi) | DI (đơn vị tôi lập) | THEO_DOI (tôi gắn sao) | TAT_CA
+--     @TuKhoa: tìm không dấu trong tên và nội dung; dùng Full-Text nếu máy chủ có, nếu không dùng LIKE.
+--     @MucDich: XEM (phân trang) | XUAT (Excel, quyền 6.5) | BAO_CAO (Word, 6.6) | IN (6.7).
+--               Ba mục đích sau trả tối đa 5000 dòng, kiểm tra quyền và ghi nhật ký ở máy chủ.
+--     Mỗi dòng là một hồ sơ, kèm phần việc của đơn vị tôi (nếu đơn vị tôi là đơn vị nhận) và tiến độ chung.
+CREATE OR ALTER PROCEDURE dbo.sp_TimKiemHoSo
+    @MaCB VARCHAR(10), @Hop VARCHAR(10) = 'TAT_CA', @TuKhoa NVARCHAR(200) = NULL,
+    @MaKhoi VARCHAR(8) = NULL, @MaMucDo TINYINT = NULL, @MaTTHoSo VARCHAR(8) = NULL, @MaTTNhan VARCHAR(8) = NULL,
+    @TinhTrangHan NVARCHAR(20) = NULL, @MaDVTao VARCHAR(10) = NULL, @ChuaGiao BIT = NULL,
+    @TuNgay DATE = NULL, @DenNgay DATE = NULL, @SapXep VARCHAR(10) = 'NGAY_GUI',
+    @Trang INT = 1, @SoDong INT = 50, @MucDich VARCHAR(10) = 'XEM'
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @CN VARCHAR(20) = CASE @MucDich WHEN 'XUAT' THEN '6.5' WHEN 'BAO_CAO' THEN '6.6' WHEN 'IN' THEN '6.7'
+                                            ELSE '2.1,4.1,5.1,6.1' END,
+            @MaDV VARCHAR(10), @MocNhac DATE, @kw NVARCHAR(200), @q NVARCHAR(600), @SoKetQua INT, @ND NVARCHAR(1000);
+    IF @MucDich NOT IN ('XEM', 'XUAT', 'BAO_CAO', 'IN') THROW 50260, N'Mục đích phải là XEM, XUAT, BAO_CAO hoặc IN.', 1;
+    IF @Hop NOT IN ('DEN', 'DI', 'THEO_DOI', 'TAT_CA') THROW 50261, N'Hộp phải là DEN, DI, THEO_DOI hoặc TAT_CA.', 1;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, @CN;
+    SELECT @MaDV = MaDV FROM dbo.CanBo WHERE MaCB = @MaCB;
+    SET @MocNhac = dbo.fn_CongNgayLamViec(CAST(SYSDATETIME() AS DATE),
+                   ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'NHAC_TRUOC_HAN_NGAY'), 2));
+    IF @MucDich <> 'XEM' BEGIN SET @Trang = 1; SET @SoDong = 5000; END;
+    IF @Trang IS NULL OR @Trang < 1 SET @Trang = 1;
+    IF @SoDong IS NULL OR @SoDong NOT BETWEEN 1 AND 5000 OR (@MucDich = 'XEM' AND @SoDong > 200) SET @SoDong = 50;
+
+    -- Từ khóa: bỏ dấu, bỏ ký tự đặc biệt của LIKE và Full-Text
+    CREATE TABLE #Khop (MaHS INT PRIMARY KEY);
+    SET @kw = LTRIM(RTRIM(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(dbo.fn_BoDau(@TuKhoa), N'"', N' '), N'%', N' '), N'_', N' '), N'[', N' '), N'*', N' ')));
+    SET @kw = NULLIF(@kw, N'');
+    IF @kw IS NOT NULL
+    BEGIN
+        SELECT @q = STRING_AGG(N'"' + value + N'*"', N' AND ') FROM STRING_SPLIT(@kw, N' ') WHERE value <> N'';
+        INSERT INTO #Khop (MaHS) SELECT DISTINCT MaHS FROM dbo.fn_KhopTuKhoa(@kw, @q);
+    END;
+
+    ;WITH Dong AS (
+        SELECT hs.MaHS, hs.KyHieuHS, hs.TenHS, hs.NgayTao, hs.NgayGui, hs.HanXuLy, hs.MaTT AS MaTTHoSo, tt.TenTT AS TrangThaiHoSo,
+               hs.MaDVTao, dvt.TenDV AS DonViLap, hs.NguoiTao, hs.MaKhoi, k.TenKhoi,
+               md.MaMucDo, md.TenMucDo, md.ThuTu AS ThuTuMucDo, md.MauHienThi,
+               nn.MaNN, nn.NhiemVu, nn.HanXuLy AS HanCuaDonViToi, nn.MaTT AS MaTTNhan, ttn.TenTT AS TrangThaiNhan,
+               nn.MaCBXuLy, cbx.HoTen AS NguoiXuLy,
+               CASE WHEN nn.MaNN IS NOT NULL THEN dbo.fn_TinhTrangHan(hs.MaTT, nn.MaTT, nn.HanXuLy, @MocNhac) END AS TinhTrangHan,
+               td.SoDonViNhan, td.SoCanXuLy, td.SoDaXuLy, td.SoQuaHan, td.PhanTramXong,
+               CAST(CASE WHEN tdo.MaHS IS NULL THEN 0 ELSE 1 END AS BIT) AS DangTheoDoi
+        FROM dbo.HoSoCongViec hs
+        JOIN dbo.fn_HoSoDuocXem(@MaCB) x ON x.MaHS = hs.MaHS
+        JOIN dbo.TrangThai tt    ON tt.MaTT = hs.MaTT
+        JOIN dbo.DonVi dvt       ON dvt.MaDV = hs.MaDVTao
+        JOIN dbo.KhoiCongTac k   ON k.MaKhoi = hs.MaKhoi
+        JOIN dbo.MucDoXuLy md    ON md.MaMucDo = hs.MaMucDo
+        LEFT JOIN dbo.NguoiNhanHoSo nn ON nn.MaHS = hs.MaHS AND nn.MaDVNhan = @MaDV AND hs.MaTT <> 'DUTHAO'
+        LEFT JOIN dbo.TrangThai ttn    ON ttn.MaTT = nn.MaTT
+        LEFT JOIN dbo.CanBo cbx        ON cbx.MaCB = nn.MaCBXuLy
+        LEFT JOIN dbo.v_TienDoHoSo td  ON td.MaHS = hs.MaHS
+        LEFT JOIN dbo.HoSoTheoDoi tdo  ON tdo.MaHS = hs.MaHS AND tdo.MaCB = @MaCB
+        WHERE (@Hop = 'TAT_CA'
+               OR (@Hop = 'DEN' AND nn.MaNN IS NOT NULL)
+               OR (@Hop = 'DI' AND hs.MaDVTao = @MaDV)
+               OR (@Hop = 'THEO_DOI' AND tdo.MaHS IS NOT NULL))
+          AND (@kw IS NULL OR EXISTS (SELECT 1 FROM #Khop kh WHERE kh.MaHS = hs.MaHS))
+          AND (@MaKhoi   IS NULL OR hs.MaKhoi = @MaKhoi)
+          AND (@MaMucDo  IS NULL OR hs.MaMucDo = @MaMucDo)
+          AND (@MaTTHoSo IS NULL OR hs.MaTT = @MaTTHoSo)
+          AND (@MaTTNhan IS NULL OR nn.MaTT = @MaTTNhan)
+          AND (@MaDVTao  IS NULL OR hs.MaDVTao = @MaDVTao)
+          AND (@TuNgay   IS NULL OR ISNULL(hs.NgayGui, hs.NgayTao) >= @TuNgay)
+          AND (@DenNgay  IS NULL OR ISNULL(hs.NgayGui, hs.NgayTao) < DATEADD(DAY, 1, @DenNgay))
+          AND (@ChuaGiao IS NULL
+               OR (@ChuaGiao = 1 AND nn.MaNN IS NOT NULL AND nn.MaCBXuLy IS NULL AND nn.NhiemVu <> N'Để biết'
+                   AND nn.MaTT IN ('CHUAXEM', 'DAXEM'))
+               OR (@ChuaGiao = 0 AND nn.MaCBXuLy IS NOT NULL))
+    )
+    SELECT *, COUNT(*) OVER () AS TongSoDong
+    FROM Dong
+    WHERE (@TinhTrangHan IS NULL OR TinhTrangHan = @TinhTrangHan)
+    ORDER BY CASE WHEN @SapXep = 'MUC_DO' THEN ThuTuMucDo END,
+             CASE WHEN @SapXep = 'HAN' THEN ISNULL(HanCuaDonViToi, HanXuLy) END,
+             ISNULL(NgayGui, NgayTao) DESC, MaHS DESC
+    OFFSET (@Trang - 1) * @SoDong ROWS FETCH NEXT @SoDong ROWS ONLY
+    OPTION (RECOMPILE);
+    SET @SoKetQua = @@ROWCOUNT;
+
+    IF @MucDich <> 'XEM'
+    BEGIN
+        SET @ND = LEFT(CONCAT(N'Mục đích=', @MucDich, N'; Hộp=', @Hop, N'; Từ khóa=', @TuKhoa, N'; Khối=', @MaKhoi,
+                              N'; Mức độ=', @MaMucDo, N'; Trạng thái=', @MaTTHoSo, N'; Tình trạng hạn=', @TinhTrangHan,
+                              N'; Từ ngày=', CONVERT(NVARCHAR(10), @TuNgay, 103), N'; Đến ngày=', CONVERT(NVARCHAR(10), @DenNgay, 103),
+                              N'; Số dòng=', @SoKetQua), 1000);
+        DECLARE @HD VARCHAR(20) = CASE @MucDich WHEN 'IN' THEN 'IN' ELSE 'XUAT_DU_LIEU' END;
+        EXEC dbo.sp_NK_Ghi @MaHD = @HD, @DoiTuong = 'HoSoCongViec', @NoiDung = @ND, @MaCB = @MaCB;
+    END;
+END;
+GO
+
+-- 6.2 Thống kê tỷ lệ đúng hạn (chức năng 2.4, 6.4) theo đơn vị nhận, khối, đơn vị lập hoặc tháng.
+--     Xét các phần việc chủ trì/phối hợp có hạn trong [@TuNgay, @DenNgay], không tính hồ sơ đã hủy.
+--     Tỷ lệ đúng hạn = đúng hạn / (đúng hạn + trễ + quá hạn chưa xong). Phần việc đã chuyển cấp dưới và
+--     hồ sơ kết thúc sớm được đếm riêng, không đưa vào tỷ lệ. Dòng cuối là tổng cộng.
+--     Phạm vi: đơn vị của người xem và các đơn vị cấp dưới (quản trị: toàn bộ).
+CREATE OR ALTER PROCEDURE dbo.sp_ThongKeHoSo
+    @MaCB VARCHAR(10), @TuNgay DATE, @DenNgay DATE, @NhomTheo VARCHAR(10) = 'DONVI',
+    @MaKhoi VARCHAR(8) = NULL, @MaDVNhan VARCHAR(10) = NULL, @MaDVTao VARCHAR(10) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @MaDV VARCHAR(10), @HomNay DATE = CAST(SYSDATETIME() AS DATE);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '2.1,2.4,6.4';
+    IF @TuNgay IS NULL OR @DenNgay IS NULL OR @DenNgay < @TuNgay
+        THROW 50240, N'Khoảng thời gian thống kê không hợp lệ.', 1;
+    IF @NhomTheo NOT IN ('DONVI', 'KHOI', 'DONVITAO', 'THANG')
+        THROW 50241, N'Cách nhóm phải là DONVI, KHOI, DONVITAO hoặc THANG.', 1;
+    SELECT @MaDV = MaDV FROM dbo.CanBo WHERE MaCB = @MaCB;
+    CREATE TABLE #Cay (MaDV VARCHAR(10) COLLATE DATABASE_DEFAULT PRIMARY KEY);
+    IF dbo.fn_CoVaiTro(@MaCB, 'QUANTRI') = 1 OR (@MaDV IS NULL AND ISNULL(IS_MEMBER('db_owner'), 0) = 1)
+        INSERT INTO #Cay (MaDV) SELECT MaDV FROM dbo.DonVi;
+    ELSE
+    BEGIN
+        ;WITH Cay AS (SELECT MaDV FROM dbo.DonVi WHERE MaDV = @MaDV
+                      UNION ALL
+                      SELECT d.MaDV FROM dbo.DonVi d JOIN Cay c ON d.MaDVCha = c.MaDV)
+        INSERT INTO #Cay (MaDV) SELECT MaDV FROM Cay OPTION (MAXRECURSION 100);
+    END;
+
+    ;WITH Dong AS (
+        SELECT CASE @NhomTheo WHEN 'KHOI' THEN hs.MaKhoi WHEN 'DONVITAO' THEN hs.MaDVTao
+                              WHEN 'THANG' THEN CONVERT(VARCHAR(7), nn.HanXuLy, 120) ELSE nn.MaDVNhan END AS MaNhom,
+               CASE @NhomTheo WHEN 'KHOI' THEN k.TenKhoi WHEN 'DONVITAO' THEN dvt.TenDV
+                              WHEN 'THANG' THEN N'Tháng ' + RIGHT(CONVERT(NVARCHAR(7), nn.HanXuLy, 120), 2) + N'/' + LEFT(CONVERT(NVARCHAR(7), nn.HanXuLy, 120), 4)
+                              ELSE dvn.TenDV END AS TenNhom,
+               CASE WHEN nn.MaTT = 'DAXL' AND CAST(nn.NgayHoanThanh AS DATE) <= nn.HanXuLy THEN 1 ELSE 0 END AS DungHan,
+               CASE WHEN nn.MaTT = 'DAXL' AND CAST(nn.NgayHoanThanh AS DATE) >  nn.HanXuLy THEN 1 ELSE 0 END AS Tre,
+               CASE WHEN nn.MaTT = 'DACHUYEN' THEN 1 ELSE 0 END AS DaChuyen,
+               CASE WHEN nn.MaTT IN ('CHUAXEM', 'DAXEM', 'DANGXL') AND hs.MaTT = 'DAGUI' AND nn.HanXuLy <  @HomNay THEN 1 ELSE 0 END AS QuaHan,
+               CASE WHEN nn.MaTT IN ('CHUAXEM', 'DAXEM', 'DANGXL') AND hs.MaTT = 'DAGUI' AND nn.HanXuLy >= @HomNay THEN 1 ELSE 0 END AS DangLam,
+               CASE WHEN nn.MaTT IN ('CHUAXEM', 'DAXEM', 'DANGXL') AND hs.MaTT = 'KETTHUC' THEN 1 ELSE 0 END AS DongSom
+        FROM dbo.NguoiNhanHoSo nn
+        JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS AND hs.MaTT IN ('DAGUI', 'KETTHUC')
+        JOIN dbo.KhoiCongTac k   ON k.MaKhoi = hs.MaKhoi
+        JOIN dbo.DonVi dvn       ON dvn.MaDV = nn.MaDVNhan
+        JOIN dbo.DonVi dvt       ON dvt.MaDV = hs.MaDVTao
+        WHERE nn.NhiemVu <> N'Để biết'
+          AND nn.HanXuLy >= @TuNgay AND nn.HanXuLy <= @DenNgay
+          AND (nn.MaDVNhan IN (SELECT MaDV FROM #Cay) OR hs.MaDVTao IN (SELECT MaDV FROM #Cay))
+          AND (@MaKhoi   IS NULL OR hs.MaKhoi = @MaKhoi)
+          AND (@MaDVNhan IS NULL OR nn.MaDVNhan = @MaDVNhan)
+          AND (@MaDVTao  IS NULL OR hs.MaDVTao = @MaDVTao)
+    )
+    SELECT CASE WHEN GROUPING(MaNhom) = 1 THEN NULL ELSE MaNhom END                 AS MaNhom,
+           CASE WHEN GROUPING(MaNhom) = 1 THEN N'Tổng cộng' ELSE MAX(TenNhom) END    AS TenNhom,
+           COUNT(*) AS SoViec, SUM(DungHan) AS DungHan, SUM(Tre) AS Tre,
+           SUM(QuaHan) AS QuaHanChuaXong, SUM(DangLam) AS TrongHanChuaXong, SUM(DaChuyen) AS DaChuyen, SUM(DongSom) AS KetThucSom,
+           CAST(100.0 * SUM(DungHan) / NULLIF(SUM(DungHan) + SUM(Tre) + SUM(QuaHan), 0) AS DECIMAL(5,1)) AS TyLeDungHan
+    FROM Dong
+    GROUP BY GROUPING SETS ((MaNhom), ())
+    ORDER BY GROUPING(MaNhom), MaNhom
+    OPTION (RECOMPILE);
+END;
+GO
+
+-- 6.3 Lịch sử thao tác của một hồ sơ (chức năng 7.1)
+CREATE OR ALTER PROCEDURE dbo.sp_LichSuHoSo
+    @MaHS INT, @MaCB VARCHAR(10)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '7.1';
+    IF NOT EXISTS (SELECT 1 FROM dbo.fn_HoSoDuocXem(@MaCB) WHERE MaHS = @MaHS)
+        THROW 50180, N'QT12: Đồng chí không có quyền xem hồ sơ này.', 1;
+    SELECT ls.MaLS, ls.ThoiGian, ls.MaCB, cb.HoTen, ls.HanhDong, l.TenHD, ls.MaNN, dv.TenDV AS DonViNhan,
+           ls.TruongThayDoi, ls.GiaTriCu, ls.GiaTriMoi, ls.GhiChu
+    FROM dbo.LichSuHoSo ls
+    JOIN dbo.CanBo cb ON cb.MaCB = ls.MaCB
+    JOIN dbo.LoaiHanhDong l ON l.MaHD = ls.HanhDong
+    LEFT JOIN dbo.NguoiNhanHoSo nn ON nn.MaNN = ls.MaNN
+    LEFT JOIN dbo.DonVi dv ON dv.MaDV = nn.MaDVNhan
+    WHERE ls.MaHS = @MaHS
+    ORDER BY ls.ThoiGian, ls.MaLS;
+END;
+GO
+
+/* ============================ 7. NHẬT KÝ HOẠT ĐỘNG ============================
+   Ba nguồn, xem chung qua sp_XemNhatKy:
+   (1) Máy chủ tự ghi những gì cần tin cậy: đăng nhập, đăng nhập sai, đăng xuất, hết phiên, đổi mật khẩu, cấp tài khoản,
+       thêm/sửa/xóa danh mục, đơn vị, cán bộ, phân quyền, cấu hình, xem hồ sơ, tải tệp, xuất dữ liệu, in (sp_NK_Ghi).
+   (2) Thao tác nghiệp vụ trên hồ sơ nằm trong LichSuHoSo (do thủ tục nghiệp vụ ghi), không chép lại lần nữa.
+   (3) Ứng dụng chỉ gửi các sự kiện giao diện thuần túy (mở chức năng, ...) qua sp_GhiNhatKyLo, và chỉ với
+       những hành động có ClientGhi = 1 trong danh mục, nên ứng dụng không giả được sự kiện của máy chủ.
+       Người thực hiện, phiên, IP lấy từ phiên ở máy chủ, không tin giá trị ứng dụng gửi lên.
+   Bật/tắt ghi từng hành động: LoaiHanhDong.CoGhi (sửa qua sp_LuuDanhMuc), không sửa code. */
+
+-- 7.1 Ứng dụng gửi sự kiện giao diện theo lô (gọi sau sp_GanPhien)
 CREATE OR ALTER PROCEDURE dbo.sp_GhiNhatKyLo
     @DanhSach dbo.KieuNhatKy READONLY
 AS
 BEGIN
     SET NOCOUNT ON;
-    DECLARE @Bay DATETIME2(3) = SYSDATETIME(),
-            @IP  VARCHAR(45)  = CAST(CONNECTIONPROPERTY('client_net_address') AS VARCHAR(45)),
-            @Ghi INT;
+    DECLARE @MaCB VARCHAR(10) = CAST(SESSION_CONTEXT(N'MaCB') AS VARCHAR(10)),
+            @MaPhien UNIQUEIDENTIFIER = CAST(SESSION_CONTEXT(N'MaPhien') AS UNIQUEIDENTIFIER),
+            @IP VARCHAR(45) = CAST(SESSION_CONTEXT(N'DiaChiIP') AS VARCHAR(45)),
+            @Bay DATETIME2(3) = SYSDATETIME(), @Ghi INT;
+    IF @MaCB IS NULL THROW 50150, N'Chưa đăng nhập hoặc phiên làm việc đã hết hạn. Đề nghị đăng nhập lại.', 1;
     INSERT INTO dbo.NhatKyHoatDong (ThoiGian, MaCB, MaHD, KetQua, DoiTuong, MaDoiTuong, NoiDung, MaPhien, DiaChiIP)
-    SELECT CASE WHEN d.ThoiGian IS NULL OR d.ThoiGian > @Bay OR d.ThoiGian < DATEADD(DAY, -1, @Bay)
-                THEN @Bay ELSE d.ThoiGian END,
-           d.MaCB, d.MaHD, ISNULL(d.KetQua, 1), d.DoiTuong, d.MaDoiTuong, d.NoiDung, d.MaPhien,
-           ISNULL(d.DiaChiIP, @IP)
+    SELECT CASE WHEN d.ThoiGian IS NULL OR d.ThoiGian > @Bay OR d.ThoiGian < DATEADD(DAY, -1, @Bay) THEN @Bay ELSE d.ThoiGian END,
+           @MaCB, d.MaHD, ISNULL(d.KetQua, 1), d.DoiTuong, d.MaDoiTuong, d.NoiDung, @MaPhien, @IP
     FROM @DanhSach d
-    JOIN dbo.LoaiHanhDong l ON l.MaHD = d.MaHD AND l.CoGhi = 1;
+    JOIN dbo.LoaiHanhDong l ON l.MaHD = d.MaHD AND l.CoGhi = 1 AND l.ClientGhi = 1;
     SET @Ghi = @@ROWCOUNT;
     SELECT @Ghi AS SoDongDaGhi, (SELECT COUNT(*) FROM @DanhSach) - @Ghi AS SoDongBoQua;
 END;
 GO
 
--- 6.2 Ghi một dòng (tiện cho sự kiện cần ghi ngay, ví dụ đăng nhập sai)
+-- 7.2 Ghi một sự kiện giao diện
 CREATE OR ALTER PROCEDURE dbo.sp_GhiNhatKy
-    @MaCB VARCHAR(10), @MaHD VARCHAR(20), @KetQua BIT = 1,
-    @DoiTuong VARCHAR(30) = NULL, @MaDoiTuong VARCHAR(50) = NULL, @NoiDung NVARCHAR(1000) = NULL,
-    @MaPhien UNIQUEIDENTIFIER = NULL, @DiaChiIP VARCHAR(45) = NULL, @ThoiGian DATETIME2(3) = NULL
+    @MaHD VARCHAR(20), @KetQua BIT = 1, @DoiTuong VARCHAR(30) = NULL, @MaDoiTuong VARCHAR(50) = NULL,
+    @NoiDung NVARCHAR(1000) = NULL, @ThoiGian DATETIME2(3) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
     DECLARE @t dbo.KieuNhatKy;
-    INSERT INTO @t (ThoiGian, MaCB, MaHD, KetQua, DoiTuong, MaDoiTuong, NoiDung, MaPhien, DiaChiIP)
-    VALUES (@ThoiGian, @MaCB, @MaHD, @KetQua, @DoiTuong, @MaDoiTuong, @NoiDung, @MaPhien, @DiaChiIP);
+    INSERT INTO @t (ThoiGian, MaHD, KetQua, DoiTuong, MaDoiTuong, NoiDung)
+    VALUES (@ThoiGian, @MaHD, @KetQua, @DoiTuong, @MaDoiTuong, @NoiDung);
     EXEC dbo.sp_GhiNhatKyLo @DanhSach = @t;
 END;
 GO
 
--- 6.3 Xem nhật ký (chức năng 7.2): lọc theo khoảng thời gian (bắt buộc) và các điều kiện tùy chọn, phân trang
+-- 7.3 Xem nhật ký (chức năng 7.2, quyền 7.2): gộp NhatKyHoatDong và LichSuHoSo, lọc, phân trang
 CREATE OR ALTER PROCEDURE dbo.sp_XemNhatKy
-    @TuNgay DATETIME2(3), @DenNgay DATETIME2(3) = NULL,
+    @NguoiXem VARCHAR(10), @TuNgay DATETIME2(3), @DenNgay DATETIME2(3) = NULL,
     @MaCB VARCHAR(10) = NULL, @MaHD VARCHAR(20) = NULL, @PhanHe NVARCHAR(30) = NULL, @KetQua BIT = NULL,
     @DoiTuong VARCHAR(30) = NULL, @MaDoiTuong VARCHAR(50) = NULL, @MaPhien UNIQUEIDENTIFIER = NULL,
     @Trang INT = 1, @SoDong INT = 50
 AS
 BEGIN
     SET NOCOUNT ON;
+    EXEC dbo.sp_KiemTraQuyen @NguoiXem, '7.2';
+    IF @TuNgay IS NULL THROW 50270, N'Phải chọn thời gian bắt đầu.', 1;
     SET @DenNgay = ISNULL(@DenNgay, SYSDATETIME());
-    IF @Trang < 1 SET @Trang = 1;
-    IF @SoDong NOT BETWEEN 1 AND 500 SET @SoDong = 50;
-    SELECT nk.MaNK, nk.ThoiGian, nk.MaCB, cb.HoTen, nk.MaHD, l.TenHD, l.PhanHe, nk.KetQua,
-           nk.DoiTuong, nk.MaDoiTuong, nk.NoiDung, nk.DiaChiIP, nk.MaPhien,
+    IF @Trang IS NULL OR @Trang < 1 SET @Trang = 1;
+    IF @SoDong IS NULL OR @SoDong NOT BETWEEN 1 AND 500 SET @SoDong = 50;
+    ;WITH Gop AS (
+        SELECT 'NK' AS Nguon, nk.MaNK AS Ma, nk.ThoiGian, nk.MaCB, nk.MaHD, nk.KetQua, nk.DoiTuong, nk.MaDoiTuong,
+               nk.NoiDung, nk.DiaChiIP, nk.MaPhien
+        FROM dbo.NhatKyHoatDong nk
+        WHERE nk.ThoiGian >= @TuNgay AND nk.ThoiGian < @DenNgay
+        UNION ALL
+        SELECT 'LS', ls.MaLS, CAST(ls.ThoiGian AS DATETIME2(3)), ls.MaCB, ls.HanhDong, CAST(1 AS BIT), 'HoSoCongViec',
+               CAST(ls.MaHS AS VARCHAR(50)),
+               LEFT(CONCAT_WS(N'; ', CASE WHEN ls.TruongThayDoi IS NOT NULL
+                                          THEN ls.TruongThayDoi + N': ' + ISNULL(ls.GiaTriCu, N'') + N' -> ' + ISNULL(ls.GiaTriMoi, N'') END,
+                              ls.GhiChu), 1000),
+               NULL, NULL
+        FROM dbo.LichSuHoSo ls
+        WHERE ls.ThoiGian >= @TuNgay AND ls.ThoiGian < @DenNgay AND @MaPhien IS NULL
+    )
+    SELECT g.Nguon, g.Ma, g.ThoiGian, g.MaCB, cb.HoTen, g.MaHD, l.TenHD, l.PhanHe, g.KetQua,
+           g.DoiTuong, g.MaDoiTuong, g.NoiDung, g.DiaChiIP, g.MaPhien,
            COUNT(*) OVER () AS TongSoDong
-    FROM dbo.NhatKyHoatDong nk
-    LEFT JOIN dbo.CanBo cb       ON cb.MaCB = nk.MaCB
-    LEFT JOIN dbo.LoaiHanhDong l ON l.MaHD = nk.MaHD
-    WHERE nk.ThoiGian >= @TuNgay AND nk.ThoiGian < @DenNgay
-      AND (@MaCB       IS NULL OR nk.MaCB = @MaCB)
-      AND (@MaHD       IS NULL OR nk.MaHD = @MaHD)
+    FROM Gop g
+    LEFT JOIN dbo.CanBo cb       ON cb.MaCB = g.MaCB
+    LEFT JOIN dbo.LoaiHanhDong l ON l.MaHD = g.MaHD
+    WHERE (@MaCB       IS NULL OR g.MaCB = @MaCB)
+      AND (@MaHD       IS NULL OR g.MaHD = @MaHD)
       AND (@PhanHe     IS NULL OR l.PhanHe = @PhanHe)
-      AND (@KetQua     IS NULL OR nk.KetQua = @KetQua)
-      AND (@DoiTuong   IS NULL OR nk.DoiTuong = @DoiTuong)
-      AND (@MaDoiTuong IS NULL OR nk.MaDoiTuong = @MaDoiTuong)
-      AND (@MaPhien    IS NULL OR nk.MaPhien = @MaPhien)
-    ORDER BY nk.ThoiGian DESC, nk.MaNK DESC
+      AND (@KetQua     IS NULL OR g.KetQua = @KetQua)
+      AND (@DoiTuong   IS NULL OR g.DoiTuong = @DoiTuong)
+      AND (@MaDoiTuong IS NULL OR g.MaDoiTuong = @MaDoiTuong)
+      AND (@MaPhien    IS NULL OR g.MaPhien = @MaPhien)
+    ORDER BY g.ThoiGian DESC, g.Ma DESC
     OFFSET (@Trang - 1) * @SoDong ROWS FETCH NEXT @SoDong ROWS ONLY
-    OPTION (RECOMPILE);   -- mỗi tổ hợp điều kiện lọc dùng đúng chỉ mục phù hợp
+    OPTION (RECOMPILE);
 END;
 GO
 
--- 6.4 Dọn nhật ký cũ (chạy bằng SQL Agent Job, ví dụ mỗi tháng một lần; chỉ cấp quyền cho quản trị/Job).
---     Xóa theo lô 5000 dòng để không khóa bảng lâu, không làm phình nhật ký giao dịch.
+-- 7.4 Dọn nhật ký cũ (SQL Agent Job, ví dụ mỗi tháng; không cấp cho ứng dụng). Xóa theo lô 5000 dòng.
 CREATE OR ALTER PROCEDURE dbo.sp_DonNhatKy
 AS
 BEGIN
@@ -1505,32 +2582,529 @@ BEGIN
     SELECT @Tong AS SoDongDaXoa;
 END;
 GO
+/* ============================ 8. DANH BẠ, DANH MỤC, TÀI KHOẢN, CẤU HÌNH ============================
+   Mỗi thủ tục kiểm tra quyền, kiểm tra dữ liệu và tự ghi nhật ký (máy chủ). Thêm vào đó, các bảng nhạy cảm
+   (DonVi, CanBo, CanBo_VaiTro, VaiTro_ChucNang, PhuTrachKhoi, CauHinh) là bảng temporal: SQL Server tự lưu mọi
+   phiên bản cũ vào bảng <tên>_LichSu, kể cả khi ai đó sửa thẳng bằng SQL. Ví dụ xem cấu hình tại một thời điểm:
+       SELECT * FROM dbo.CauHinh FOR SYSTEM_TIME AS OF '2026-11-20 08:00';
+   Đơn vị, cán bộ không xóa, chỉ chuyển sang ngừng hoạt động (xóa mềm). */
 
--- 6.5 Chỉ ghi thêm bằng phân quyền (thay cho trigger).
---     Ứng dụng nên kết nối bằng một login riêng là thành viên vai trò r_UngDung, KHÔNG dùng sa/db_owner
---     (sysadmin, db_owner bỏ qua DENY). Ứng dụng vẫn ghi được qua thủ tục nhờ cơ chế ownership chaining.
-IF DATABASE_PRINCIPAL_ID(N'r_UngDung') IS NULL CREATE ROLE r_UngDung;
-GO
-DENY UPDATE, DELETE ON dbo.NhatKyHoatDong TO r_UngDung;
-GRANT EXECUTE ON dbo.sp_GhiNhatKyLo TO r_UngDung;
-GRANT EXECUTE ON dbo.sp_GhiNhatKy   TO r_UngDung;
-GRANT EXECUTE ON dbo.sp_XemNhatKy   TO r_UngDung;
-GRANT EXECUTE ON TYPE::dbo.KieuNhatKy TO r_UngDung;
+-- 8.1 Thêm hoặc sửa đơn vị (chức năng 8.1): chặn vòng lặp trong cây, chỉ ngừng hoạt động khi không còn việc
+CREATE OR ALTER PROCEDURE dbo.sp_LuuDonVi
+    @MaCB VARCHAR(10), @MaDV VARCHAR(10), @TenDV NVARCHAR(100), @MaDVCha VARCHAR(10), @MaCap TINYINT,
+    @ThuTu TINYINT = 0, @ConHoatDong BIT = 1
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @Vong INT = 0, @Cu BIT, @HanhDong VARCHAR(20), @ND NVARCHAR(1000);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '8.1';
+    SET @TenDV = NULLIF(LTRIM(RTRIM(@TenDV)), N'');
+    IF NULLIF(LTRIM(@MaDV), '') IS NULL OR @TenDV IS NULL THROW 50300, N'Phải nhập mã và tên đơn vị.', 1;
+    IF NOT EXISTS (SELECT 1 FROM dbo.CapDonVi WHERE MaCap = @MaCap) THROW 50301, N'Cấp đơn vị không hợp lệ.', 1;
+    SELECT @Cu = ConHoatDong FROM dbo.DonVi WHERE MaDV = @MaDV;
+    IF @MaDVCha IS NOT NULL
+    BEGIN
+        IF @MaDVCha = @MaDV THROW 50302, N'Đơn vị không thể là cấp trên của chính nó.', 1;
+        IF NOT EXISTS (SELECT 1 FROM dbo.DonVi WHERE MaDV = @MaDVCha AND ConHoatDong = 1)
+            THROW 50303, N'Đơn vị cấp trên không tồn tại hoặc đã ngừng hoạt động.', 1;
+        ;WITH Tren AS (SELECT MaDV, MaDVCha, 1 AS Muc FROM dbo.DonVi WHERE MaDV = @MaDVCha
+                       UNION ALL
+                       SELECT d.MaDV, d.MaDVCha, t.Muc + 1 FROM dbo.DonVi d JOIN Tren t ON d.MaDV = t.MaDVCha WHERE t.Muc < 100)
+        SELECT @Vong = COUNT(*) FROM Tren WHERE MaDV = @MaDV;
+        IF @Vong > 0 THROW 50304, N'Không thể đặt đơn vị dưới một đơn vị cấp dưới của chính nó (tạo vòng lặp).', 1;
+    END;
+    IF @Cu = 1 AND @ConHoatDong = 0
+    BEGIN
+        IF EXISTS (SELECT 1 FROM dbo.DonVi WHERE MaDVCha = @MaDV AND ConHoatDong = 1)
+            THROW 50305, N'Còn đơn vị cấp dưới đang hoạt động.', 1;
+        IF EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaDV = @MaDV AND ConHoatDong = 1)
+            THROW 50306, N'Còn cán bộ đang hoạt động thuộc đơn vị; hãy chuyển đơn vị hoặc khóa tài khoản trước.', 1;
+        IF EXISTS (SELECT 1 FROM dbo.NguoiNhanHoSo nn JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS
+                   WHERE nn.MaDVNhan = @MaDV AND hs.MaTT = 'DAGUI' AND nn.MaTT IN ('CHUAXEM', 'DAXEM', 'DANGXL'))
+            THROW 50307, N'Đơn vị còn hồ sơ đang phải xử lý.', 1;
+    END;
+    SET @ND = (SELECT @MaDV AS MaDV, @TenDV AS TenDV, @MaDVCha AS MaDVCha, @MaCap AS MaCap, @ThuTu AS ThuTu,
+                      @ConHoatDong AS ConHoatDong FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);
+    BEGIN TRAN;
+    IF @Cu IS NULL
+    BEGIN
+        INSERT INTO dbo.DonVi (MaDV, TenDV, MaDVCha, MaCap, ThuTu, ConHoatDong)
+        VALUES (@MaDV, @TenDV, @MaDVCha, @MaCap, @ThuTu, @ConHoatDong);
+        SET @HanhDong = 'THEM';
+    END
+    ELSE
+    BEGIN
+        UPDATE dbo.DonVi SET TenDV = @TenDV, MaDVCha = @MaDVCha, MaCap = @MaCap, ThuTu = @ThuTu, ConHoatDong = @ConHoatDong
+        WHERE MaDV = @MaDV;
+        SET @HanhDong = 'SUA';
+    END;
+    EXEC dbo.sp_NK_Ghi @MaHD = @HanhDong, @DoiTuong = 'DonVi', @MaDoiTuong = @MaDV, @NoiDung = @ND, @MaCB = @MaCB;
+    COMMIT;
+END;
 GO
 
--- Tệp đính kèm phải thuộc định dạng còn được phép và không vượt dung lượng tối đa của định dạng đó
--- (quy tắc nghiệp vụ, không phải ghi nhật ký; quản trị thay đổi trong danh mục DinhDangTep)
-CREATE OR ALTER TRIGGER dbo.trg_Tep_KiemTraDinhDang ON dbo.TepDinhKem
-AFTER INSERT, UPDATE
+-- 8.2 Sửa thông tin cán bộ, có mặt/vắng, khóa tài khoản (chức năng 8.2). Tạo mới dùng sp_TaoTaiKhoan.
+CREATE OR ALTER PROCEDURE dbo.sp_LuuCanBo
+    @MaCB VARCHAR(10), @MaCBSua VARCHAR(10), @HoTen NVARCHAR(50), @CapBac NVARCHAR(20), @ChucVu NVARCHAR(100),
+    @MaDV VARCHAR(10), @CoMat BIT, @ConHoatDong BIT
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @DVCu VARCHAR(10), @ND NVARCHAR(1000);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '8.2';
+    SELECT @DVCu = MaDV FROM dbo.CanBo WHERE MaCB = @MaCBSua;
+    IF @DVCu IS NULL THROW 50310, N'Không tìm thấy cán bộ. Tài khoản mới tạo bằng sp_TaoTaiKhoan.', 1;
+    SET @HoTen = NULLIF(LTRIM(RTRIM(@HoTen)), N'');
+    IF @HoTen IS NULL THROW 50311, N'Phải nhập họ tên.', 1;
+    IF NOT EXISTS (SELECT 1 FROM dbo.DonVi WHERE MaDV = @MaDV AND ConHoatDong = 1)
+        THROW 50312, N'Đơn vị không tồn tại hoặc đã ngừng hoạt động.', 1;
+    IF @MaCBSua = @MaCB AND @ConHoatDong = 0 THROW 50313, N'Không tự khóa tài khoản của chính mình.', 1;
+    IF (@DVCu <> @MaDV OR @ConHoatDong = 0)
+       AND EXISTS (SELECT 1 FROM dbo.NguoiNhanHoSo nn JOIN dbo.HoSoCongViec hs ON hs.MaHS = nn.MaHS
+                   WHERE nn.MaCBXuLy = @MaCBSua AND hs.MaTT = 'DAGUI' AND nn.MaTT = 'DANGXL')
+        THROW 50314, N'Cán bộ còn hồ sơ đang xử lý; chỉ huy đơn vị cần giao cho người khác trước.', 1;
+    IF @ConHoatDong = 0 AND dbo.fn_CoVaiTro(@MaCBSua, 'QUANTRI') = 1
+       AND NOT EXISTS (SELECT 1 FROM dbo.CanBo_VaiTro v JOIN dbo.CanBo c ON c.MaCB = v.MaCB AND c.ConHoatDong = 1
+                       WHERE v.MaVT = 'QUANTRI' AND v.MaCB <> @MaCBSua)
+        THROW 50315, N'Phải còn ít nhất một quản trị đang hoạt động.', 1;
+    SET @ND = (SELECT @MaCBSua AS MaCB, @HoTen AS HoTen, @CapBac AS CapBac, @ChucVu AS ChucVu, @MaDV AS MaDV,
+                      @CoMat AS CoMat, @ConHoatDong AS ConHoatDong FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);
+    BEGIN TRAN;
+    UPDATE dbo.CanBo
+    SET HoTen = @HoTen, CapBac = @CapBac, ChucVu = @ChucVu, MaDV = @MaDV, CoMat = @CoMat, ConHoatDong = @ConHoatDong
+    WHERE MaCB = @MaCBSua;
+    IF @ConHoatDong = 0
+        UPDATE dbo.PhienDangNhap SET KetThuc = SYSDATETIME(), LyDoKetThuc = 'KHOA_TK' WHERE MaCB = @MaCBSua AND KetThuc IS NULL;
+    EXEC dbo.sp_NK_Ghi @MaHD = 'SUA', @DoiTuong = 'CanBo', @MaDoiTuong = @MaCBSua, @NoiDung = @ND, @MaCB = @MaCB;
+    COMMIT;
+END;
+GO
+
+-- 8.3 Gán / bỏ vai trò của cán bộ (chức năng 9.1)
+CREATE OR ALTER PROCEDURE dbo.sp_GanVaiTro
+    @MaCB VARCHAR(10), @MaCBDich VARCHAR(10), @MaVT VARCHAR(10), @Gan BIT = 1
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @MaDT NVARCHAR(50) = CONCAT_WS(N'|', @MaCBDich, @MaVT);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '9.1';
+    IF NOT EXISTS (SELECT 1 FROM dbo.CanBo WHERE MaCB = @MaCBDich) THROW 50316, N'Không tìm thấy cán bộ.', 1;
+    IF NOT EXISTS (SELECT 1 FROM dbo.VaiTro WHERE MaVT = @MaVT) THROW 50104, N'Vai trò không hợp lệ.', 1;
+    IF @Gan = 0 AND @MaVT = 'QUANTRI'
+       AND NOT EXISTS (SELECT 1 FROM dbo.CanBo_VaiTro v JOIN dbo.CanBo c ON c.MaCB = v.MaCB AND c.ConHoatDong = 1
+                       WHERE v.MaVT = 'QUANTRI' AND v.MaCB <> @MaCBDich)
+        THROW 50315, N'Phải còn ít nhất một quản trị đang hoạt động.', 1;
+    BEGIN TRAN;
+    IF @Gan = 1 AND NOT EXISTS (SELECT 1 FROM dbo.CanBo_VaiTro WHERE MaCB = @MaCBDich AND MaVT = @MaVT)
+    BEGIN
+        INSERT INTO dbo.CanBo_VaiTro (MaCB, MaVT) VALUES (@MaCBDich, @MaVT);
+        EXEC dbo.sp_NK_Ghi @MaHD = 'THEM', @DoiTuong = 'CanBo_VaiTro', @MaDoiTuong = @MaDT, @MaCB = @MaCB;
+    END;
+    IF @Gan = 0
+    BEGIN
+        DELETE FROM dbo.CanBo_VaiTro WHERE MaCB = @MaCBDich AND MaVT = @MaVT;
+        IF @@ROWCOUNT > 0 EXEC dbo.sp_NK_Ghi @MaHD = 'XOA', @DoiTuong = 'CanBo_VaiTro', @MaDoiTuong = @MaDT, @MaCB = @MaCB;
+    END;
+    COMMIT;
+END;
+GO
+
+-- 8.4 Cấp / thu hồi chức năng của vai trò (chức năng 9.1)
+CREATE OR ALTER PROCEDURE dbo.sp_PhanQuyenChucNang
+    @MaCB VARCHAR(10), @MaVT VARCHAR(10), @MaCN VARCHAR(5), @Gan BIT = 1
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @MaDT NVARCHAR(50) = CONCAT_WS(N'|', @MaVT, @MaCN);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '9.1';
+    IF NOT EXISTS (SELECT 1 FROM dbo.VaiTro WHERE MaVT = @MaVT) THROW 50104, N'Vai trò không hợp lệ.', 1;
+    IF NOT EXISTS (SELECT 1 FROM dbo.ChucNang WHERE MaCN = @MaCN) THROW 50317, N'Chức năng không hợp lệ.', 1;
+    IF @Gan = 0 AND @MaVT = 'QUANTRI' AND @MaCN = '9.1'
+        THROW 50318, N'Không thu hồi quyền quản trị tài khoản, phân quyền của vai trò quản trị.', 1;
+    BEGIN TRAN;
+    IF @Gan = 1 AND NOT EXISTS (SELECT 1 FROM dbo.VaiTro_ChucNang WHERE MaVT = @MaVT AND MaCN = @MaCN)
+    BEGIN
+        INSERT INTO dbo.VaiTro_ChucNang (MaVT, MaCN) VALUES (@MaVT, @MaCN);
+        EXEC dbo.sp_NK_Ghi @MaHD = 'THEM', @DoiTuong = 'VaiTro_ChucNang', @MaDoiTuong = @MaDT, @MaCB = @MaCB;
+    END;
+    IF @Gan = 0
+    BEGIN
+        DELETE FROM dbo.VaiTro_ChucNang WHERE MaVT = @MaVT AND MaCN = @MaCN;
+        IF @@ROWCOUNT > 0 EXEC dbo.sp_NK_Ghi @MaHD = 'XOA', @DoiTuong = 'VaiTro_ChucNang', @MaDoiTuong = @MaDT, @MaCB = @MaCB;
+    END;
+    COMMIT;
+END;
+GO
+
+-- 8.5 Sửa tham số cấu hình (chức năng 9.2): giá trị số phải vẫn là số; bộ trọng số gợi ý phải đủ 3 số
+CREATE OR ALTER PROCEDURE dbo.sp_LuuCauHinh
+    @MaCB VARCHAR(10), @Khoa VARCHAR(30), @GiaTri NVARCHAR(100), @MoTa NVARCHAR(200) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @Cu NVARCHAR(100), @CoSan BIT = 0, @ND NVARCHAR(1000);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '9.2';
+    SET @GiaTri = NULLIF(LTRIM(RTRIM(@GiaTri)), N'');
+    IF NULLIF(LTRIM(@Khoa), '') IS NULL OR @GiaTri IS NULL THROW 50340, N'Phải nhập khóa và giá trị.', 1;
+    SELECT @CoSan = 1, @Cu = GiaTri FROM dbo.CauHinh WHERE Khoa = @Khoa;
+    IF @CoSan = 1 AND TRY_CAST(@Cu AS DECIMAL(18,4)) IS NOT NULL AND TRY_CAST(@GiaTri AS DECIMAL(18,4)) IS NULL
+        THROW 50341, N'Tham số này phải là số.', 1;
+    IF @Khoa LIKE 'GY[_]TRONG[_]SO[_]%'
+       AND (dbo.fn_TrongSo(@GiaTri, 1) IS NULL OR dbo.fn_TrongSo(@GiaTri, 2) IS NULL OR dbo.fn_TrongSo(@GiaTri, 3) IS NULL)
+        THROW 50342, N'Bộ trọng số phải có dạng ba số ngăn bởi dấu chấm phẩy, ví dụ 0.5;0.3;0.2.', 1;
+    SET @ND = LEFT(CAST(@Khoa AS NVARCHAR(30)) + N': ' + ISNULL(@Cu, N'(mới)') + N' -> ' + @GiaTri, 1000);
+    BEGIN TRAN;
+    IF @CoSan = 1
+        UPDATE dbo.CauHinh SET GiaTri = @GiaTri, MoTa = ISNULL(@MoTa, MoTa) WHERE Khoa = @Khoa;
+    ELSE
+        INSERT INTO dbo.CauHinh (Khoa, GiaTri, MoTa) VALUES (@Khoa, @GiaTri, @MoTa);
+    EXEC dbo.sp_NK_Ghi @MaHD = 'SUA', @DoiTuong = 'CauHinh', @MaDoiTuong = @Khoa, @NoiDung = @ND, @MaCB = @MaCB;
+    COMMIT;
+END;
+GO
+
+-- 8.6 Phân công phụ trách khối (chức năng 8.3): không chồng thời gian; chỉ huy chỉ phân công trong đơn vị mình và cấp dưới
+CREATE OR ALTER PROCEDURE dbo.sp_PhanCongKhoi
+    @MaCB VARCHAR(10), @MaCBPT VARCHAR(10), @MaKhoi VARCHAR(8), @TuNgay DATE, @DenNgay DATE = NULL, @LaChinh BIT = 1
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @MaDV VARCHAR(10), @DVPT VARCHAR(10), @TrongCay INT = 0, @ND NVARCHAR(1000), @MaDT NVARCHAR(50);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '8.3';
+    SELECT @DVPT = MaDV FROM dbo.CanBo WHERE MaCB = @MaCBPT AND ConHoatDong = 1;
+    IF @DVPT IS NULL THROW 50350, N'Không tìm thấy cán bộ hoặc tài khoản đã khóa.', 1;
+    IF NOT EXISTS (SELECT 1 FROM dbo.KhoiCongTac WHERE MaKhoi = @MaKhoi) THROW 50351, N'Khối công tác không hợp lệ.', 1;
+    IF @TuNgay IS NULL OR @DenNgay < @TuNgay THROW 50352, N'Thời gian phân công không hợp lệ.', 1;
+    IF dbo.fn_CoVaiTro(@MaCB, 'QUANTRI') = 0 AND SESSION_CONTEXT(N'MaCB') IS NOT NULL
+    BEGIN
+        SELECT @MaDV = MaDV FROM dbo.CanBo WHERE MaCB = @MaCB;
+        ;WITH Cay AS (SELECT MaDV FROM dbo.DonVi WHERE MaDV = @MaDV
+                      UNION ALL SELECT d.MaDV FROM dbo.DonVi d JOIN Cay c ON d.MaDVCha = c.MaDV)
+        SELECT @TrongCay = COUNT(*) FROM Cay WHERE MaDV = @DVPT OPTION (MAXRECURSION 100);
+        IF @TrongCay = 0 THROW 50353, N'Chỉ phân công cán bộ thuộc đơn vị mình hoặc đơn vị cấp dưới.', 1;
+    END;
+    IF EXISTS (SELECT 1 FROM dbo.PhuTrachKhoi p
+               WHERE p.MaCB = @MaCBPT AND p.MaKhoi = @MaKhoi AND p.TuNgay <> @TuNgay
+                 AND (p.DenNgay IS NULL OR p.DenNgay >= @TuNgay) AND (@DenNgay IS NULL OR p.TuNgay <= @DenNgay))
+        THROW 50354, N'Trùng thời gian với một phân công khác của cán bộ này; hãy đặt ngày kết thúc cho phân công cũ.', 1;
+    SET @MaDT = CONCAT_WS(N'|', @MaCBPT, @MaKhoi, CONVERT(NVARCHAR(10), @TuNgay, 23));
+    SET @ND = (SELECT @MaCBPT AS MaCB, @MaKhoi AS MaKhoi, @TuNgay AS TuNgay, @DenNgay AS DenNgay, @LaChinh AS LaChinh
+               FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);
+    BEGIN TRAN;
+    UPDATE dbo.PhuTrachKhoi SET DenNgay = @DenNgay, LaChinh = @LaChinh
+    WHERE MaCB = @MaCBPT AND MaKhoi = @MaKhoi AND TuNgay = @TuNgay;
+    IF @@ROWCOUNT = 0
+    BEGIN
+        INSERT INTO dbo.PhuTrachKhoi (MaCB, MaKhoi, TuNgay, DenNgay, LaChinh) VALUES (@MaCBPT, @MaKhoi, @TuNgay, @DenNgay, @LaChinh);
+        EXEC dbo.sp_NK_Ghi @MaHD = 'THEM', @DoiTuong = 'PhuTrachKhoi', @MaDoiTuong = @MaDT, @NoiDung = @ND, @MaCB = @MaCB;
+    END
+    ELSE
+        EXEC dbo.sp_NK_Ghi @MaHD = 'SUA', @DoiTuong = 'PhuTrachKhoi', @MaDoiTuong = @MaDT, @NoiDung = @ND, @MaCB = @MaCB;
+    COMMIT;
+END;
+GO
+
+-- 8.7 Thêm, sửa, xóa danh mục dùng chung (chức năng 8.6) bằng một thủ tục cho nhiều bảng.
+--     @DuLieu là một đối tượng JSON, tên khóa đúng tên cột (phân biệt hoa thường), phải có khóa chính.
+--     Sửa: chỉ đổi các cột có trong JSON. Thêm: cột không có trong JSON lấy giá trị mặc định.
+--     Ví dụ: EXEC dbo.sp_LuuDanhMuc @MaCB = 'CB00', @Bang = 'LoaiHanhDong', @DuLieu = N'{"MaHD":"XEM","CoGhi":false}';
+--            EXEC dbo.sp_LuuDanhMuc @MaCB = 'CB00', @Bang = 'NgayNghi', @DuLieu = N'{"Ngay":"2027-01-01"}', @Xoa = 1;
+--     Thủ tục thực hiện (sp_DanhMuc_ThucHien) chạy với quyền chủ sở hữu và không cấp cho ứng dụng;
+--     chỉ được gọi từ sp_LuuDanhMuc sau khi đã kiểm tra quyền và danh sách bảng cho phép.
+CREATE OR ALTER PROCEDURE dbo.sp_DanhMuc_ThucHien
+    @Bang SYSNAME, @DuLieu NVARCHAR(MAX), @Xoa BIT, @KetQua VARCHAR(10) OUTPUT
+WITH EXECUTE AS OWNER
 AS
 BEGIN
     SET NOCOUNT ON;
-    IF NOT (UPDATE(LoaiTep) OR UPDATE(KichThuocKB)) RETURN;
-    IF EXISTS (SELECT 1 FROM inserted i JOIN dbo.DinhDangTep d ON d.MaDinhDang = i.LoaiTep WHERE d.ConDung = 0)
-        THROW 51010, N'Định dạng tệp này đã được quản trị ngừng cho phép đính kèm.', 1;
-    IF EXISTS (SELECT 1 FROM inserted i JOIN dbo.DinhDangTep d ON d.MaDinhDang = i.LoaiTep WHERE i.KichThuocKB > d.DungLuongToiDaKB)
-        THROW 51011, N'Tệp vượt dung lượng tối đa cho phép của định dạng này.', 1;
+    DECLARE @obj INT = OBJECT_ID(N'dbo.' + QUOTENAME(@Bang)), @with NVARCHAR(MAX), @on NVARCHAR(MAX), @set NVARCHAR(MAX),
+            @cols NVARCHAR(MAX), @sql NVARCHAR(MAX), @n INT = 0;
+    DECLARE @Cot TABLE (Ten SYSNAME, KieuDL NVARCHAR(60), LaKhoa BIT, CoTrongJson BIT, ThuTu INT);
+    INSERT INTO @Cot (Ten, KieuDL, LaKhoa, CoTrongJson, ThuTu)
+    SELECT c.name,
+           CASE t.name
+               WHEN 'nvarchar' THEN N'NVARCHAR(' + CASE WHEN c.max_length = -1 THEN N'MAX' ELSE CAST(c.max_length / 2 AS NVARCHAR(10)) END + N')'
+               WHEN 'varchar'  THEN N'VARCHAR(' + CASE WHEN c.max_length = -1 THEN N'MAX' ELSE CAST(c.max_length AS NVARCHAR(10)) END + N')'
+               WHEN 'nchar'    THEN N'NCHAR(' + CAST(c.max_length / 2 AS NVARCHAR(10)) + N')'
+               WHEN 'char'     THEN N'CHAR(' + CAST(c.max_length AS NVARCHAR(10)) + N')'
+               WHEN 'decimal'  THEN N'DECIMAL(' + CAST(c.precision AS NVARCHAR(3)) + N',' + CAST(c.scale AS NVARCHAR(3)) + N')'
+               ELSE UPPER(t.name) END,
+           CASE WHEN ic.column_id IS NULL THEN 0 ELSE 1 END,
+           CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(@DuLieu) j WHERE j.[key] COLLATE DATABASE_DEFAULT = c.name) THEN 1 ELSE 0 END,
+           c.column_id
+    FROM sys.columns c
+    JOIN sys.types t ON t.user_type_id = c.user_type_id
+    LEFT JOIN sys.indexes i ON i.object_id = c.object_id AND i.is_primary_key = 1
+    LEFT JOIN sys.index_columns ic ON ic.object_id = c.object_id AND ic.index_id = i.index_id AND ic.column_id = c.column_id
+    WHERE c.object_id = @obj AND c.is_computed = 0 AND c.is_identity = 0 AND c.generated_always_type = 0;
+    IF NOT EXISTS (SELECT 1 FROM @Cot WHERE LaKhoa = 1) THROW 50325, N'Bảng không có khóa chính.', 1;
+    IF EXISTS (SELECT 1 FROM @Cot WHERE LaKhoa = 1 AND CoTrongJson = 0) THROW 50322, N'Dữ liệu thiếu giá trị khóa chính.', 1;
+    SELECT @with = STRING_AGG(CAST(QUOTENAME(Ten) + N' ' + KieuDL AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY ThuTu),
+           @on   = STRING_AGG(CASE WHEN LaKhoa = 1 THEN CAST(N't.' + QUOTENAME(Ten) + N' = s.' + QUOTENAME(Ten) AS NVARCHAR(MAX)) END, N' AND '),
+           @set  = STRING_AGG(CASE WHEN LaKhoa = 0 AND CoTrongJson = 1 THEN CAST(N't.' + QUOTENAME(Ten) + N' = s.' + QUOTENAME(Ten) AS NVARCHAR(MAX)) END, N', '),
+           @cols = STRING_AGG(CASE WHEN CoTrongJson = 1 THEN CAST(QUOTENAME(Ten) AS NVARCHAR(MAX)) END, N', ')
+    FROM @Cot;
+    IF @Xoa = 1
+        SET @sql = N'DELETE t FROM dbo.' + QUOTENAME(@Bang) + N' t JOIN OPENJSON(@j) WITH (' + @with + N') s ON ' + @on
+                 + N'; SET @n = @@ROWCOUNT;';
+    ELSE
+        SET @sql = CASE WHEN @set IS NULL
+                        THEN N'SELECT @n = COUNT(*) FROM dbo.' + QUOTENAME(@Bang) + N' t JOIN OPENJSON(@j) WITH (' + @with + N') s ON ' + @on + N';'
+                        ELSE N'UPDATE t SET ' + @set + N' FROM dbo.' + QUOTENAME(@Bang) + N' t JOIN OPENJSON(@j) WITH (' + @with + N') s ON ' + @on
+                             + N'; SET @n = @@ROWCOUNT;' END
+                 + N' IF @n = 0 BEGIN INSERT INTO dbo.' + QUOTENAME(@Bang) + N' (' + @cols + N') SELECT ' + @cols
+                 + N' FROM OPENJSON(@j) WITH (' + @with + N'); SET @n = -1; END;';
+    EXEC sp_executesql @sql, N'@j NVARCHAR(MAX), @n INT OUTPUT', @j = @DuLieu, @n = @n OUTPUT;
+    SET @KetQua = CASE WHEN @Xoa = 1 THEN CASE WHEN @n > 0 THEN 'XOA' END
+                       WHEN @n = -1 THEN 'THEM' ELSE 'SUA' END;
 END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.sp_LuuDanhMuc
+    @MaCB VARCHAR(10), @Bang SYSNAME, @DuLieu NVARCHAR(MAX), @Xoa BIT = 0
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @KetQua VARCHAR(10), @Msg NVARCHAR(400), @ND NVARCHAR(1000) = LEFT(@DuLieu, 1000), @DoiTuong VARCHAR(30) = CAST(@Bang AS VARCHAR(30));
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '8.6';
+    IF @Bang NOT IN (N'CapDonVi', N'KhoiCongTac', N'MucDoXuLy', N'LoaiNhiemVu', N'DinhDangTep', N'LoaiHanhDong',
+                     N'LoaiThongBao', N'NhomChucNang', N'ChucNang', N'NgayNghi')
+        THROW 50320, N'Danh mục này không sửa được bằng thủ tục chung.', 1;
+    IF ISJSON(@DuLieu) = 0 OR LEFT(LTRIM(@DuLieu), 1) <> N'{' THROW 50321, N'Dữ liệu phải là một đối tượng JSON.', 1;
+    BEGIN TRY
+        BEGIN TRAN;
+        EXEC dbo.sp_DanhMuc_ThucHien @Bang = @Bang, @DuLieu = @DuLieu, @Xoa = @Xoa, @KetQua = @KetQua OUTPUT;
+        IF @KetQua IS NULL THROW 50323, N'Không tìm thấy dòng cần xóa.', 1;
+        EXEC dbo.sp_NK_Ghi @MaHD = @KetQua, @DoiTuong = @DoiTuong, @NoiDung = @ND, @MaCB = @MaCB;
+        COMMIT;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK;
+        IF ERROR_NUMBER() = 547
+        BEGIN
+            SET @Msg = N'Không xóa hoặc sửa được vì dữ liệu đang được sử dụng. Hãy chuyển mục này sang ngừng dùng.';
+            THROW 50324, @Msg, 1;
+        END;
+        THROW;
+    END CATCH;
+END;
+GO
+
+-- 8.8 Nhóm người nhận (chức năng 8.4): nhóm riêng của mình, hoặc nhóm dùng chung (quản trị, chỉ huy)
+CREATE OR ALTER PROCEDURE dbo.sp_LuuNhomNhan
+    @MaCB VARCHAR(10), @TenNhom NVARCHAR(100), @DonVi dbo.KieuDanhSachMa READONLY, @DungChung BIT = 0, @MaNhom INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @NguoiTao VARCHAR(10), @TonTai BIT = 0, @QuyenChung BIT, @ND NVARCHAR(1000), @HanhDong VARCHAR(20);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '8.4';
+    SET @QuyenChung = CASE WHEN dbo.fn_CoVaiTro(@MaCB, 'QUANTRI') = 1 OR dbo.fn_CoVaiTro(@MaCB, 'CHIHUY') = 1 THEN 1 ELSE 0 END;
+    SET @TenNhom = NULLIF(LTRIM(RTRIM(@TenNhom)), N'');
+    IF @TenNhom IS NULL THROW 50330, N'Phải đặt tên nhóm.', 1;
+    IF @MaNhom IS NULL AND @DungChung = 1 AND @QuyenChung = 0
+        THROW 50331, N'Chỉ quản trị hoặc chỉ huy được tạo nhóm dùng chung.', 1;
+    IF @MaNhom IS NOT NULL
+    BEGIN
+        SELECT @TonTai = 1, @NguoiTao = NguoiTao FROM dbo.NhomNhan WHERE MaNhom = @MaNhom;
+        IF @TonTai = 0 THROW 50332, N'Không tìm thấy nhóm.', 1;
+        IF NOT (@NguoiTao = @MaCB OR (@NguoiTao IS NULL AND @QuyenChung = 1))
+            THROW 50333, N'Đồng chí không được sửa nhóm này.', 1;
+    END;
+    IF NOT EXISTS (SELECT 1 FROM @DonVi) THROW 50334, N'Nhóm phải có ít nhất một đơn vị.', 1;
+    IF EXISTS (SELECT 1 FROM @DonVi x LEFT JOIN dbo.DonVi d ON d.MaDV = x.Ma AND d.ConHoatDong = 1 WHERE d.MaDV IS NULL)
+        THROW 50335, N'Có đơn vị không tồn tại hoặc đã ngừng hoạt động.', 1;
+    BEGIN TRAN;
+    IF @TonTai = 0
+    BEGIN
+        INSERT INTO dbo.NhomNhan (TenNhom, NguoiTao) VALUES (@TenNhom, CASE WHEN @DungChung = 1 THEN NULL ELSE @MaCB END);
+        SET @MaNhom = SCOPE_IDENTITY();
+        SET @HanhDong = 'THEM';
+    END
+    ELSE
+    BEGIN
+        UPDATE dbo.NhomNhan SET TenNhom = @TenNhom WHERE MaNhom = @MaNhom;
+        SET @HanhDong = 'SUA';
+    END;
+    DELETE FROM dbo.NhomNhan_DonVi WHERE MaNhom = @MaNhom AND MaDV NOT IN (SELECT Ma FROM @DonVi);
+    INSERT INTO dbo.NhomNhan_DonVi (MaNhom, MaDV)
+    SELECT @MaNhom, x.Ma FROM @DonVi x
+    WHERE NOT EXISTS (SELECT 1 FROM dbo.NhomNhan_DonVi n WHERE n.MaNhom = @MaNhom AND n.MaDV = x.Ma);
+    SET @ND = LEFT(@TenNhom + N': ' + (SELECT STRING_AGG(CAST(Ma AS NVARCHAR(10)), N', ') FROM @DonVi), 1000);
+    EXEC dbo.sp_NK_Ghi @MaHD = @HanhDong, @DoiTuong = 'NhomNhan', @MaDoiTuong = @MaNhom, @NoiDung = @ND, @MaCB = @MaCB;
+    COMMIT;
+    SELECT @MaNhom AS MaNhom;
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.sp_XoaNhomNhan
+    @MaCB VARCHAR(10), @MaNhom INT
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @NguoiTao VARCHAR(10), @TonTai BIT = 0, @Ten NVARCHAR(100);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '8.4';
+    SELECT @TonTai = 1, @NguoiTao = NguoiTao, @Ten = TenNhom FROM dbo.NhomNhan WHERE MaNhom = @MaNhom;
+    IF @TonTai = 0 THROW 50332, N'Không tìm thấy nhóm.', 1;
+    IF NOT (@NguoiTao = @MaCB OR (@NguoiTao IS NULL AND (dbo.fn_CoVaiTro(@MaCB, 'QUANTRI') = 1 OR dbo.fn_CoVaiTro(@MaCB, 'CHIHUY') = 1)))
+        THROW 50333, N'Đồng chí không được xóa nhóm này.', 1;
+    BEGIN TRAN;
+    DELETE FROM dbo.NhomNhan WHERE MaNhom = @MaNhom;      -- thành viên xóa theo; hồ sơ đã chọn nhóm này giữ nguyên đơn vị nhận
+    EXEC dbo.sp_NK_Ghi @MaHD = 'XOA', @DoiTuong = 'NhomNhan', @MaDoiTuong = @MaNhom, @NoiDung = @Ten, @MaCB = @MaCB;
+    COMMIT;
+END;
+GO
+
+-- 8.9 Mẫu hồ sơ (chức năng 8.5): người tạo hoặc quản trị được sửa; ngừng dùng thay cho xóa
+CREATE OR ALTER PROCEDURE dbo.sp_LuuMauHoSo
+    @MaCB VARCHAR(10), @TenMau NVARCHAR(100), @MaKhoi VARCHAR(8), @MaMucDo TINYINT, @TenHSMau NVARCHAR(300),
+    @NguoiNhan dbo.KieuNguoiNhan READONLY, @NoiDungKhung NVARCHAR(2000) = NULL, @SoNgayXuLy TINYINT = NULL,
+    @DungChung BIT = 0, @ConDung BIT = 1, @MaMau INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON; SET XACT_ABORT ON;
+    DECLARE @NguoiTao VARCHAR(10), @HanhDong VARCHAR(20), @ND NVARCHAR(1000);
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '8.5';
+    SET @TenMau = NULLIF(LTRIM(RTRIM(@TenMau)), N'');
+    SET @TenHSMau = NULLIF(LTRIM(RTRIM(@TenHSMau)), N'');
+    IF @TenMau IS NULL OR @TenHSMau IS NULL THROW 50360, N'Phải nhập tên mẫu và tên hồ sơ mẫu.', 1;
+    IF NOT EXISTS (SELECT 1 FROM dbo.KhoiCongTac WHERE MaKhoi = @MaKhoi) THROW 50204, N'Khối công tác không hợp lệ.', 1;
+    IF NOT EXISTS (SELECT 1 FROM dbo.MucDoXuLy WHERE MaMucDo = @MaMucDo) THROW 50205, N'Mức độ xử lý không hợp lệ.', 1;
+    IF EXISTS (SELECT 1 FROM @NguoiNhan n LEFT JOIN dbo.DonVi d ON d.MaDV = n.MaDVNhan AND d.ConHoatDong = 1 WHERE d.MaDV IS NULL)
+        THROW 50207, N'Có đơn vị nhận không tồn tại hoặc đã ngừng hoạt động.', 1;
+    IF EXISTS (SELECT 1 FROM @NguoiNhan n LEFT JOIN dbo.LoaiNhiemVu l ON l.NhiemVu = n.NhiemVu WHERE l.NhiemVu IS NULL)
+        THROW 50209, N'Nhiệm vụ của đơn vị nhận không hợp lệ.', 1;
+    IF @MaMau IS NOT NULL
+    BEGIN
+        SELECT @NguoiTao = NguoiTao FROM dbo.MauHoSo WHERE MaMau = @MaMau;
+        IF @NguoiTao IS NULL THROW 50361, N'Không tìm thấy mẫu hồ sơ.', 1;
+        IF @NguoiTao <> @MaCB AND dbo.fn_CoVaiTro(@MaCB, 'QUANTRI') = 0 THROW 50362, N'Chỉ người tạo mẫu hoặc quản trị được sửa mẫu.', 1;
+    END;
+    BEGIN TRAN;
+    IF @MaMau IS NULL
+    BEGIN
+        INSERT INTO dbo.MauHoSo (TenMau, MaKhoi, MaMucDo, TenHSMau, NoiDungKhung, SoNgayXuLy, NguoiTao, DungChung, ConDung)
+        VALUES (@TenMau, @MaKhoi, @MaMucDo, @TenHSMau, @NoiDungKhung, @SoNgayXuLy, @MaCB, @DungChung, @ConDung);
+        SET @MaMau = SCOPE_IDENTITY();
+        SET @HanhDong = 'THEM';
+    END
+    ELSE
+    BEGIN
+        UPDATE dbo.MauHoSo
+        SET TenMau = @TenMau, MaKhoi = @MaKhoi, MaMucDo = @MaMucDo, TenHSMau = @TenHSMau, NoiDungKhung = @NoiDungKhung,
+            SoNgayXuLy = @SoNgayXuLy, DungChung = @DungChung, ConDung = @ConDung
+        WHERE MaMau = @MaMau;
+        SET @HanhDong = 'SUA';
+    END;
+    DELETE FROM dbo.MauHoSo_NguoiNhan WHERE MaMau = @MaMau;
+    INSERT INTO dbo.MauHoSo_NguoiNhan (MaMau, MaDV, NhiemVu) SELECT @MaMau, MaDVNhan, NhiemVu FROM @NguoiNhan;
+    SET @ND = LEFT(@TenMau + N': ' + ISNULL((SELECT STRING_AGG(CAST(MaDVNhan + ' (' AS NVARCHAR(20)) + NhiemVu + N')', N', ') FROM @NguoiNhan), N''), 1000);
+    EXEC dbo.sp_NK_Ghi @MaHD = @HanhDong, @DoiTuong = 'MauHoSo', @MaDoiTuong = @MaMau, @NoiDung = @ND, @MaCB = @MaCB;
+    COMMIT;
+    SELECT @MaMau AS MaMau;
+END;
+GO
+
+/* ============================ 9. THEO DÕI SAO LƯU (chức năng 9.3) ============================
+   CSDL để RECOVERY FULL: BẮT BUỘC sao lưu nhật ký giao dịch định kỳ, nếu không file log phình mãi.
+   Gợi ý lịch (tạo bằng SQL Agent, đổi đường dẫn cho phù hợp):
+     - Hằng ngày 23:00:   BACKUP DATABASE QLHoSoCongViec TO DISK = N'D:\SaoLuu\QLHSCV_FULL.bak' WITH CHECKSUM, COMPRESSION, INIT;
+     - Mỗi giờ:           BACKUP LOG QLHoSoCongViec TO DISK = N'D:\SaoLuu\QLHSCV_LOG.trn' WITH CHECKSUM, COMPRESSION;
+                          (nên đặt tên tệp theo thời gian để giữ chuỗi log)
+     - Hằng tháng:        khôi phục thử bản FULL mới nhất sang CSDL khác tên, chạy DBCC CHECKDB, rồi xóa:
+                          RESTORE DATABASE QLHSCV_ThuKhoiPhuc FROM DISK = N'D:\SaoLuu\QLHSCV_FULL.bak'
+                              WITH MOVE N'QLHoSoCongViec' TO N'D:\Thu\QLHSCV_Thu.mdf', MOVE N'QLHoSoCongViec_log' TO N'D:\Thu\QLHSCV_Thu.ldf', CHECKSUM;
+                          Có bản sao lưu chưa chắc khôi phục được: chỉ lần khôi phục thử mới chứng minh được.
+     - Mỗi giờ:           EXEC QLHoSoCongViec.dbo.sp_KiemTraSaoLuu;  (ghi kết quả, báo quản trị khi có cảnh báo) */
+CREATE OR ALTER PROCEDURE dbo.sp_KiemTraSaoLuu
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Db SYSNAME = DB_NAME(), @Bay DATETIME2(0) = SYSDATETIME(), @Full DATETIME2(0), @Diff DATETIME2(0), @Log DATETIME2(0),
+            @KhoiPhuc DATETIME2(0), @LogPct DECIMAL(5,2), @MoHinh NVARCHAR(60), @TomTat NVARCHAR(300),
+            @GioFull INT = ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'SAO_LUU_FULL_GIO'), 24),
+            @GioLog  INT = ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'SAO_LUU_LOG_GIO'), 4),
+            @NgayThu INT = ISNULL((SELECT TRY_CAST(GiaTri AS INT) FROM dbo.CauHinh WHERE Khoa = 'SAO_LUU_THU_KHOI_PHUC_NGAY'), 30);
+    SELECT @Full = MAX(CASE WHEN type = 'D' THEN backup_finish_date END),
+           @Diff = MAX(CASE WHEN type = 'I' THEN backup_finish_date END),
+           @Log  = MAX(CASE WHEN type = 'L' THEN backup_finish_date END)
+    FROM msdb.dbo.backupset WHERE database_name = @Db;
+    SELECT @KhoiPhuc = MAX(r.restore_date)
+    FROM msdb.dbo.restorehistory r JOIN msdb.dbo.backupset b ON b.backup_set_id = r.backup_set_id
+    WHERE b.database_name = @Db;
+    SELECT @LogPct = CAST(used_log_space_in_percent AS DECIMAL(5,2)) FROM sys.dm_db_log_space_usage;
+    SELECT @MoHinh = recovery_model_desc FROM sys.databases WHERE name = @Db;
+
+    DELETE FROM dbo.TinhTrangSaoLuu;
+    INSERT INTO dbo.TinhTrangSaoLuu (Muc, LanCuoi, GiaTri, CanhBao, ThoiGianKiemTra) VALUES
+    ('FULL', @Full, NULL,
+        CASE WHEN @Full IS NULL OR @Full < DATEADD(HOUR, -@GioFull, @Bay)
+             THEN N'Quá ' + CAST(@GioFull AS NVARCHAR(5)) + N' giờ chưa có bản sao lưu FULL' END, @Bay),
+    ('DIFF', @Diff, NULL, NULL, @Bay),
+    ('LOG', @Log, @MoHinh,
+        CASE WHEN @MoHinh = N'FULL' AND (@Log IS NULL OR @Log < DATEADD(HOUR, -@GioLog, @Bay))
+             THEN N'Quá ' + CAST(@GioLog AS NVARCHAR(5)) + N' giờ chưa sao lưu nhật ký giao dịch, file log sẽ phình' END, @Bay),
+    ('KHOI_PHUC', @KhoiPhuc, NULL,
+        CASE WHEN @KhoiPhuc IS NULL OR @KhoiPhuc < DATEADD(DAY, -@NgayThu, @Bay)
+             THEN N'Quá ' + CAST(@NgayThu AS NVARCHAR(5)) + N' ngày chưa khôi phục thử từ bản sao lưu' END, @Bay),
+    ('LOG_FILE', NULL, CAST(@LogPct AS NVARCHAR(10)) + N'%',
+        CASE WHEN @LogPct >= 80 THEN N'File nhật ký giao dịch đã dùng ' + CAST(@LogPct AS NVARCHAR(10)) + N'%' END, @Bay);
+
+    SELECT @TomTat = LEFT(N'Cảnh báo sao lưu: ' + STRING_AGG(CanhBao, N'; '), 300) FROM dbo.TinhTrangSaoLuu WHERE CanhBao IS NOT NULL;
+    IF @TomTat IS NOT NULL
+        INSERT INTO dbo.ThongBao (MaCBNhan, Loai, MaHS, NoiDung, NgayNhac)
+        SELECT v.MaCB, 'SAO_LUU', NULL, @TomTat, CAST(@Bay AS DATE)
+        FROM dbo.CanBo_VaiTro v JOIN dbo.CanBo cb ON cb.MaCB = v.MaCB AND cb.ConHoatDong = 1
+        WHERE v.MaVT = 'QUANTRI'
+          AND EXISTS (SELECT 1 FROM dbo.LoaiThongBao WHERE MaLoai = 'SAO_LUU' AND ConDung = 1)
+          AND NOT EXISTS (SELECT 1 FROM dbo.ThongBao t WHERE t.MaCBNhan = v.MaCB AND t.Loai = 'SAO_LUU' AND t.MaHS IS NULL
+                          AND t.NgayNhac = CAST(@Bay AS DATE) AND t.ChongTrung = 1);
+    SELECT Muc, LanCuoi, GiaTri, CanhBao, ThoiGianKiemTra FROM dbo.TinhTrangSaoLuu;
+END;
+GO
+
+-- Màn hình 9.3 đọc kết quả lần kiểm tra gần nhất (ứng dụng không có quyền đọc msdb)
+CREATE OR ALTER PROCEDURE dbo.sp_XemTinhTrangSaoLuu
+    @MaCB VARCHAR(10)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    EXEC dbo.sp_KiemTraQuyen @MaCB, '9.3';
+    SELECT Muc, LanCuoi, GiaTri, CanhBao, ThoiGianKiemTra FROM dbo.TinhTrangSaoLuu
+    ORDER BY CASE Muc WHEN 'FULL' THEN 1 WHEN 'DIFF' THEN 2 WHEN 'LOG' THEN 3 WHEN 'LOG_FILE' THEN 4 ELSE 5 END;
+END;
+GO
+
+/* ============================ 10. PHÂN QUYỀN Ở TẦNG DỮ LIỆU ============================
+   Ứng dụng kết nối bằng một login riêng thuộc vai trò r_UngDung, KHÔNG dùng sa hay db_owner:
+       CREATE LOGIN app_hscv WITH PASSWORD = N'<mật khẩu mạnh>', CHECK_POLICY = ON;
+       CREATE USER app_hscv FOR LOGIN app_hscv;
+       ALTER ROLE r_UngDung ADD MEMBER app_hscv;
+   r_UngDung chỉ được:
+     - EXECUTE các thủ tục nghiệp vụ liệt kê dưới đây (thủ tục nội bộ như sp_NK_Ghi, sp_DanhMuc_ThucHien,
+       sp_SinhNhacViec, sp_KiemTraSaoLuu, sp_DonNhatKy không cấp);
+     - SELECT các bảng danh mục và khung nhìn v_CanBo (không có cột mật khẩu).
+   Không có quyền INSERT/UPDATE/DELETE trên bất kỳ bảng nào, không đọc trực tiếp bảng hồ sơ, nhật ký, phiên.
+   Thủ tục vẫn ghi được vào bảng nhờ cơ chế ownership chaining của SQL Server. */
+IF DATABASE_PRINCIPAL_ID(N'r_UngDung') IS NULL CREATE ROLE r_UngDung;
+GO
+DECLARE @sql NVARCHAR(MAX) = N'';
+SELECT @sql += N'GRANT EXECUTE ON dbo.' + QUOTENAME(LTRIM(RTRIM(REPLACE(REPLACE(value, CHAR(13), N''), CHAR(10), N'')))) + N' TO r_UngDung;' + CHAR(10)
+FROM STRING_SPLIT(N'sp_DangNhap,sp_GanPhien,sp_DangXuat,sp_DoiMatKhau,sp_TaoTaiKhoan,sp_DatLaiMatKhau,
+sp_LuuDuThao,sp_LapHoSoTuMau,sp_XoaDuThao,sp_ThemTep,sp_XoaTep,sp_LayTep,sp_KiemTraTrung,sp_GuiHoSo,
+sp_XemHoSo,sp_XemChiTietHoSo,sp_GoiYNguoiXuLy,sp_GiaoNguoiXuLy,sp_XacNhanQuanTriet,sp_GuiPhanHoi,sp_ChuyenXuLy,sp_BaoKetQua,
+sp_DieuChinhHan,sp_DieuChinhMucDo,sp_DieuChinhNhiemVu,sp_DonDoc,sp_KetThucHoSo,sp_KetThucNhieuHoSo,sp_HuyHoSo,
+sp_TheoDoiHoSo,sp_ThongBaoCuaToi,sp_DanhDauDaDoc,sp_LuuBoLoc,sp_DanhSachBoLoc,sp_XoaBoLoc,
+sp_TimKiemHoSo,sp_ThongKeHoSo,sp_LichSuHoSo,sp_GhiNhatKyLo,sp_GhiNhatKy,sp_XemNhatKy,
+sp_LuuDonVi,sp_LuuCanBo,sp_GanVaiTro,sp_PhanQuyenChucNang,sp_LuuCauHinh,sp_PhanCongKhoi,sp_LuuDanhMuc,
+sp_LuuNhomNhan,sp_XoaNhomNhan,sp_LuuMauHoSo,sp_XemTinhTrangSaoLuu', N',');
+SELECT @sql += N'GRANT SELECT ON dbo.' + QUOTENAME(LTRIM(RTRIM(REPLACE(REPLACE(value, CHAR(13), N''), CHAR(10), N'')))) + N' TO r_UngDung;' + CHAR(10)
+FROM STRING_SPLIT(N'CapDonVi,DonVi,VaiTro,NhomChucNang,ChucNang,VaiTro_ChucNang,CanBo_VaiTro,KhoiCongTac,PhuTrachKhoi,
+MucDoXuLy,TrangThai,LoaiNhiemVu,DinhDangTep,LoaiHanhDong,LoaiThongBao,NhomNhan,NhomNhan_DonVi,MauHoSo,MauHoSo_NguoiNhan,
+NgayNghi,CauHinh,v_CanBo', N',');
+SET @sql += N'GRANT EXECUTE ON TYPE::dbo.KieuNhatKy TO r_UngDung;
+GRANT EXECUTE ON TYPE::dbo.KieuNguoiNhan TO r_UngDung;
+GRANT EXECUTE ON TYPE::dbo.KieuDanhSachMa TO r_UngDung;';
+EXEC (@sql);
 GO
 
 /* =====================================================================
@@ -1539,6 +3113,7 @@ GO
    hồ sơ khối Đảng, Đoàn, hồ sơ chuyển xử lý, hồ sơ đã kết thúc, đã hủy, dự thảo.
    Tài khoản do quản trị cấp: cuối file hệ thống sinh mật khẩu ban đầu cho từng tài khoản;
    mỗi người đăng nhập lần đầu sẽ bị bắt buộc đổi sang mật khẩu của riêng mình (thủ tục sp_DoiMatKhau).
+   File chạy bằng tài khoản sysadmin nên được nạp thẳng vào bảng; ứng dụng (vai trò r_UngDung) thì chỉ qua thủ tục.
    ===================================================================== */
 USE QLHoSoCongViec;
 GO
@@ -1787,12 +3362,20 @@ INSERT INTO LoaiHanhDong (MaHD, TenHD, PhanHe) VALUES
 ('SUA',           N'Sửa dữ liệu',               N'Dữ liệu'),
 ('XOA',           N'Xóa dữ liệu',               N'Dữ liệu'),
 ('XUAT_DU_LIEU',  N'Xuất dữ liệu (Excel, Word)', N'Dữ liệu'),
-('IN',            N'In danh sách, phiếu hồ sơ', N'Dữ liệu');
+('IN',            N'In danh sách, phiếu hồ sơ', N'Dữ liệu'),
+('DINH_KEM',      N'Đính kèm tệp',              N'Hồ sơ'),
+('XOA_TEP',       N'Xóa tệp đính kèm',          N'Hồ sơ'),
+('TAI_TEP',       N'Tải tệp đính kèm',          N'Hồ sơ'),
+('HET_PHIEN',     N'Phiên làm việc hết hạn',    N'Tài khoản'),
+('MO_CHUC_NANG',  N'Mở chức năng trên ứng dụng', N'Ứng dụng');
+-- Hành động ứng dụng được tự gửi (sự kiện giao diện); các hành động khác chỉ máy chủ ghi
+UPDATE LoaiHanhDong SET ClientGhi = 1 WHERE MaHD IN ('MO_CHUC_NANG', 'IN');
 
 INSERT INTO LoaiThongBao (MaLoai, TenLoai) VALUES
 ('HO_SO_MOI', N'Hồ sơ mới'), ('SAP_HAN', N'Sắp đến hạn'), ('QUA_HAN', N'Quá hạn'), ('DON_DOC', N'Đôn đốc'),
 ('DIEU_CHINH', N'Điều chỉnh hồ sơ'), ('PHAN_HOI', N'Phản hồi mới'), ('CHUA_GIAO', N'Hồ sơ chưa giao người xử lý'),
-('KET_QUA', N'Đơn vị báo kết quả');
+('KET_QUA', N'Đơn vị báo kết quả'), ('GIAO_VIEC', N'Được giao xử lý'), ('HUY', N'Hồ sơ bị hủy'),
+('KET_THUC', N'Hồ sơ đã kết thúc'), ('SAO_LUU', N'Cảnh báo sao lưu');
 
 INSERT INTO CauHinh (Khoa, GiaTri, MoTa) VALUES
 ('NHAC_TRUOC_HAN_NGAY', N'2',            N'Nhắc trước hạn bao nhiêu ngày'),
@@ -1806,7 +3389,20 @@ INSERT INTO CauHinh (Khoa, GiaTri, MoTa) VALUES
 ('GY_K_TAI',             N'3',          N'Hệ số chuẩn hóa tải: điểm ít việc = 1 / (1 + tải / K)'),
 ('GY_NGUONG_TAI',        N'5',          N'Cán bộ đang làm từ ngần này việc trở lên bị xếp sau'),
 ('GY_CHENH_RO_RANG',     N'0.20',       N'Chênh điểm người 1 và 2 từ mức này trở lên thì độ tin cậy = 1'),
-('GY_NGUONG_TIN_CAY',    N'0.50',       N'Độ tin cậy dưới ngưỡng này thì cảnh báo điểm sát nhau');
+('GY_NGUONG_TIN_CAY',    N'0.50',       N'Độ tin cậy dưới ngưỡng này thì cảnh báo điểm sát nhau'),
+('NGAY_NGHI_TRONG_TUAN', N'T7,CN',      N'Ngày nghỉ hằng tuần (T2..T7, CN), ngăn bởi dấu phẩy; ngày lễ khai ở bảng NgayNghi'),
+('PHIEN_KHONG_HOAT_DONG_PHUT', N'30',   N'Phiên đăng nhập tự hết hạn sau bao nhiêu phút không thao tác'),
+('PHIEN_TOI_DA_GIO',     N'12',         N'Phiên đăng nhập dài tối đa bao nhiêu giờ'),
+('SAO_LUU_FULL_GIO',     N'24',         N'Cảnh báo khi quá ngần này giờ chưa có bản sao lưu FULL'),
+('SAO_LUU_LOG_GIO',      N'4',          N'Cảnh báo khi quá ngần này giờ chưa sao lưu nhật ký giao dịch'),
+('SAO_LUU_THU_KHOI_PHUC_NGAY', N'30',   N'Cảnh báo khi quá ngần này ngày chưa khôi phục thử từ bản sao lưu');
+
+-- Ngày lễ (quản trị bổ sung hằng năm, gồm Tết Nguyên đán, Giỗ Tổ theo quyết định nghỉ của Chính phủ)
+INSERT INTO NgayNghi (Ngay, TenNgay, LaNgayLamBu) VALUES
+('2027-01-01', N'Tết Dương lịch', 0),
+('2027-04-30', N'Ngày Giải phóng miền Nam', 0),
+('2027-05-01', N'Ngày Quốc tế Lao động', 0),
+('2027-09-02', N'Quốc khánh', 0);
 
 /* ---------- Đơn vị, cán bộ ---------- */
 INSERT INTO CapDonVi (MaCap, TenCap, ThuTu) VALUES
@@ -1959,6 +3555,7 @@ SET IDENTITY_INSERT NguoiNhanHoSo OFF;
 -- Liên kết hồ sơ chuyển xử lý với dòng nhận gốc
 UPDATE HoSoCongViec SET MaNNGoc = 1  WHERE MaHS = 13;   -- TD1 chuyển hồ sơ 41/2026/BCB xuống các đại đội
 UPDATE HoSoCongViec SET MaNNGoc = 23 WHERE MaHS = 11;   -- TD1 chuyển hồ sơ 23/2026/PCT xuống các chi bộ
+UPDATE HoSoCongViec SET TimKiem = dbo.fn_BoDau(TenHS + N' ' + ISNULL(NoiDungYeuCau, N''));   -- cột tìm kiếm không dấu
 
 /* ---------- Phản hồi, tệp đính kèm ---------- */
 SET IDENTITY_INSERT PhanHoi ON;
@@ -1968,13 +3565,13 @@ INSERT INTO PhanHoi (MaPH, MaHS, MaNN, MaPHCha, MaCB, NoiDung, ThoiGian) VALUES
 (3, 18, 23, NULL, 'CB03', N'Tiểu đoàn 1 xin nộp báo cáo đúng hạn 25/11; một số chi bộ sinh hoạt muộn.', '2026-11-16 08:00');
 SET IDENTITY_INSERT PhanHoi OFF;
 
-INSERT INTO TepDinhKem (MaHS, MaPH, TenTep, LoaiTep, DuongDan, KichThuocKB, MaBam, NguoiTaiLen, NgayTaiLen) VALUES
-( 1, NULL, N'Mau-ke-khai-HSCB-K57.docx', 'docx', N'\\fileserver\hscv\2026\11\Mau-ke-khai-HSCB-K57.docx', 64,  HASHBYTES('SHA2_256', N'Mau-ke-khai-HSCB-K57'), 'CB07', '2026-11-17 08:12'),
-(13, NULL, N'Mau-ke-khai-HSCB-K57.docx', 'docx', N'\\fileserver\hscv\2026\11\Mau-ke-khai-HSCB-K57.docx', 64,  HASHBYTES('SHA2_256', N'Mau-ke-khai-HSCB-K57'), 'CB02', '2026-11-17 09:01'),
-( 2, NULL, N'Du-thao-phap-lenh-T12.pdf', 'pdf',  N'\\fileserver\hscv\2026\11\Du-thao-phap-lenh-T12.pdf', 512, HASHBYTES('SHA2_256', N'Du-thao-phap-lenh-T12'), 'CB02', '2026-11-17 07:35'),
-(18, NULL, N'23-HD-PCT.pdf',             'pdf',  N'\\fileserver\hscv\2026\11\23-HD-PCT.pdf',             412, HASHBYTES('SHA2_256', N'23-HD-PCT'), 'CB13', '2026-11-14 15:20'),
-(11, NULL, N'23-HD-PCT.pdf',             'pdf',  N'\\fileserver\hscv\2026\11\23-HD-PCT.pdf',             412, HASHBYTES('SHA2_256', N'23-HD-PCT'), 'CB03', '2026-11-15 07:55'),
-( 2, 1,    N'Lich-thi-DD1.xlsx',         'xlsx', N'\\fileserver\hscv\2026\11\Lich-thi-DD1.xlsx',         20,  HASHBYTES('SHA2_256', N'Lich-thi-DD1'), 'CB04', '2026-11-17 10:14');
+INSERT INTO TepDinhKem (MaHS, MaPH, TenTep, DuongDan, KichThuocKB, MaBam, NguoiTaiLen, NgayTaiLen) VALUES
+( 1, NULL, N'Mau-ke-khai-HSCB-K57.docx', N'\\fileserver\hscv\2026\11\Mau-ke-khai-HSCB-K57.docx', 64,  HASHBYTES('SHA2_256', N'Mau-ke-khai-HSCB-K57'), 'CB07', '2026-11-17 08:12'),
+(13, NULL, N'Mau-ke-khai-HSCB-K57.docx', N'\\fileserver\hscv\2026\11\Mau-ke-khai-HSCB-K57.docx', 64,  HASHBYTES('SHA2_256', N'Mau-ke-khai-HSCB-K57'), 'CB02', '2026-11-17 09:01'),
+( 2, NULL, N'Du-thao-phap-lenh-T12.pdf', N'\\fileserver\hscv\2026\11\Du-thao-phap-lenh-T12.pdf', 512, HASHBYTES('SHA2_256', N'Du-thao-phap-lenh-T12'), 'CB02', '2026-11-17 07:35'),
+(18, NULL, N'23-HD-PCT.pdf',             N'\\fileserver\hscv\2026\11\23-HD-PCT.pdf',             412, HASHBYTES('SHA2_256', N'23-HD-PCT'), 'CB13', '2026-11-14 15:20'),
+(11, NULL, N'23-HD-PCT.pdf',             N'\\fileserver\hscv\2026\11\23-HD-PCT.pdf',             412, HASHBYTES('SHA2_256', N'23-HD-PCT'), 'CB03', '2026-11-15 07:55'),
+( 2, 1,    N'Lich-thi-DD1.xlsx',         N'\\fileserver\hscv\2026\11\Lich-thi-DD1.xlsx',         20,  HASHBYTES('SHA2_256', N'Lich-thi-DD1'), 'CB04', '2026-11-17 10:14');
 
 /* ---------- Lịch sử hồ sơ (một phần) ---------- */
 INSERT INTO LichSuHoSo (MaHS, MaNN, MaCB, HanhDong, TruongThayDoi, GiaTriCu, GiaTriMoi, GhiChu, ThoiGian) VALUES
@@ -2021,7 +3618,7 @@ INSERT INTO ThongBao (MaCBNhan, Loai, MaHS, NoiDung, NgayNhac, ThoiGian, NgayDoc
 ('CB01', 'CHUA_GIAO', 19, N'Hồ sơ Hỏa tốc chưa giao người xử lý', '2026-11-17', '2026-11-17 15:20', NULL),
 ('CB02', 'KET_QUA',   2,  N'Đại đội 3 đã báo kết quả',       '2026-11-17', '2026-11-17 16:00', NULL);
 
-/* ---------- Nhật ký hoạt động (dòng mẫu; khi chạy thật, client gửi qua sp_GhiNhatKyLo) ---------- */
+/* ---------- Nhật ký hoạt động (dòng mẫu; khi chạy thật, máy chủ và ứng dụng tự ghi qua thủ tục) ---------- */
 INSERT INTO NhatKyHoatDong (ThoiGian, MaCB, MaHD, KetQua, DoiTuong, MaDoiTuong, NoiDung, MaPhien, DiaChiIP) VALUES
 ('2026-11-26 07:25', 'CB01', 'DANG_NHAP',     1, NULL,           NULL,  NULL,                          '6F1C2A10-0000-4000-8000-000000000001', '10.10.1.21'),
 ('2026-11-26 07:27', 'CB01', 'XEM',           1, 'HoSoCongViec', '18',  N'Xem hồ sơ 23/2026/PCT',      '6F1C2A10-0000-4000-8000-000000000001', '10.10.1.21'),
@@ -2035,7 +3632,8 @@ GO
 /* ===================== CẤP MẬT KHẨU BAN ĐẦU CHO CÁC TÀI KHOẢN MẪU =====================
    Quản trị (CB00) đặt mật khẩu ban đầu cho từng tài khoản. Mật khẩu chỉ hiện một lần ở bảng kết quả dưới đây,
    CSDL chỉ lưu bản băm. Lần đăng nhập đầu, kết quả sp_DangNhap có PhaiDoiMatKhau = 1 và cán bộ phải đổi ngay, ví dụ:
-       EXEC dbo.sp_DangNhap  @TenDangNhap = 'annv', @MatKhau = N'<mật khẩu ban đầu của annv>';
+       EXEC dbo.sp_DangNhap  @TenDangNhap = 'annv', @MatKhau = N'<mật khẩu ban đầu của annv>';   -- trả về MaPhien
+       EXEC dbo.sp_GanPhien  @MaPhien = '<MaPhien vừa nhận>';
        EXEC dbo.sp_DoiMatKhau @MaCB = 'CB01', @MatKhauCu = N'<mật khẩu ban đầu>', @MatKhauMoi = N'TieuDoan1@2026';
    Mật khẩu phải có ít nhất 8 ký tự, có chữ hoa, chữ thường, chữ số, ký tự đặc biệt và không chứa tên đăng nhập.
    Mật khẩu ban đầu hết hạn sau 7 ngày nếu chưa đổi. Đăng nhập sai 5 lần liên tiếp thì tài khoản bị tạm khóa
